@@ -1,0 +1,9 @@
+# private: calendar link, mail passwords
+config.json
+mail.json
+backup.json
+*.before-deskhub
+# built from the sources (package\build.ps1 / first start)
+bin/
+package/DeskHub-Setup.exe
+edge/

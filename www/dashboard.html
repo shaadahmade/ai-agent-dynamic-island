@@ -1,0 +1,415 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DeskHub</title>
+<style>
+/* Apple system tokens (apple-design skill, assets/apple-style.css), dark and light by system setting */
+:root {
+  color-scheme: light dark;
+  --bg: #f2f2f7; --cell: #ffffff; --cell-2: #f2f2f7;
+  --label: #000000; --label-2: rgba(60, 60, 67, 0.73); --label-3: rgba(60, 60, 67, 0.45);
+  --separator: rgba(60, 60, 67, 0.29); --fill: rgba(120, 120, 128, 0.2); --fill-2: rgba(120, 120, 128, 0.12);
+  --accent: #007aff; --accent-fill: #0071ec; --accent-text: #0062ce;
+  --green: #248a3d; --orange: #c93400; --red: #d70015; --blue: #0062ce;
+  --font: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", -apple-system, system-ui, sans-serif;
+  --radius: 22px; --radius-md: 14px;
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000; --cell: #1c1c1e; --cell-2: #2c2c2e;
+    --label: #ffffff; --label-2: rgba(235, 235, 245, 0.6); --label-3: rgba(235, 235, 245, 0.55);
+    --separator: rgba(84, 84, 88, 0.6); --fill: rgba(120, 120, 128, 0.36); --fill-2: rgba(120, 120, 128, 0.24);
+    --accent: #0a84ff; --accent-fill: #0974df; --accent-text: #3f9eff;
+    --green: #30d158; --orange: #ff9f0a; --red: #ff453a; --blue: #64d2ff;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+html { font-size: 100%; }
+body { background: var(--bg); color: var(--label); font: 400 1.0625rem/1.35 var(--font);
+  -webkit-font-smoothing: antialiased; height: 100vh; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.num { font-variant-numeric: tabular-nums; }
+
+.board { height: 100vh; padding: 32px; display: grid; gap: 20px;
+  grid-template-columns: repeat(12, 1fr); grid-template-rows: 1fr 1.55fr; grid-auto-flow: row dense; }
+.widget { background: var(--cell); border-radius: var(--radius); padding: 24px 26px;
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+/* top row: four small widgets; bottom row: the agents get most of the room */
+.w-clock, .w-weather, .w-system, .w-music { grid-column: span 3; }
+.w-agents { grid-column: span 8; } .w-cal { grid-column: span 4; }
+.title { font-weight: 600; font-size: 1.0625rem; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: baseline; }
+.title span { font-weight: 400; color: var(--label-2); font-size: 0.9375rem; }
+.secondary { color: var(--label-2); }
+
+/* clock */
+.w-clock { justify-content: space-between; }
+.time { font: 600 6rem/1 var(--font-display); letter-spacing: -0.035em; }
+.time small { font-size: 2.25rem; font-weight: 500; letter-spacing: 0; color: var(--label-2); margin-left: 8px; }
+.date { font-size: 1.75rem; margin-top: 10px; }
+.focus { display: flex; align-items: center; gap: 12px; }
+.focus .ring { width: 44px; height: 44px; }
+
+/* weather */
+.wx-now { display: flex; align-items: center; gap: 18px; }
+.wx-icon { font-size: 4.25rem; line-height: 1; }
+.wx-temp { font: 500 4.5rem/1 var(--font-display); letter-spacing: -0.03em; }
+.wx-desc { font-size: 1.25rem; font-weight: 600; margin-top: 8px; }
+.days { display: grid; grid-template-columns: repeat(5, 1fr); margin-top: auto; border-top: 0.5px solid var(--separator); padding-top: 14px; }
+.day { text-align: center; }
+.day b { display: block; font-weight: 400; font-size: 0.9375rem; color: var(--label-2); }
+.day span { display: block; font-size: 1.75rem; margin: 6px 0; }
+.day i { font-style: normal; font-size: 0.9375rem; font-weight: 600; }
+.day i em { font-style: normal; font-weight: 400; color: var(--label-2); }
+
+/* system */
+.meter + .meter { margin-top: 14px; }
+.meter-head { display: flex; justify-content: space-between; align-items: baseline; }
+.meter-head b { font-weight: 600; }
+.meter-head span { font-size: 1.375rem; font-weight: 600; }
+.meter-head em { font-style: normal; font-weight: 400; font-size: 0.9375rem; color: var(--label-2); margin-left: 8px; }
+canvas { width: 100%; height: 56px; display: block; margin-top: 6px; }
+
+/* agents: the signature widget, styled like stacked Live Activities */
+.agents { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); grid-auto-rows: minmax(0, 1fr);
+  gap: 12px; overflow: hidden; }
+.agents > .ask, .agents > .empty { grid-column: 1 / -1; }
+.card { background: var(--cell-2); border-radius: var(--radius-md); padding: 16px 18px; display: flex; flex-direction: column; gap: 10px;
+  min-height: 0; overflow: hidden; cursor: pointer; transition: background .15s ease-out; }
+.card:hover { background: var(--fill); }
+.card.waiting { box-shadow: inset 0 0 0 2px var(--blue); }
+.card > * { flex-shrink: 0; } .card > .steps { flex-shrink: 1; }   /* only the step list gives way when space is short */
+.card-head { display: flex; align-items: center; gap: 12px; }
+.card-head b { flex: 1; min-width: 0; font-weight: 600; font-size: 1.1875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { font-size: 0.875rem; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.branch { color: var(--label); font: 0.8125rem ui-monospace, Consolas, monospace; background: var(--fill-2); padding: 1px 6px; border-radius: 6px; }
+.task { font-size: 0.9375rem; padding: 10px 12px; background: var(--fill-2); border-radius: 10px; }
+.task em { display: block; font-style: normal; font-size: 0.8125rem; color: var(--label-2); margin-bottom: 2px; }
+.task span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.now { font-weight: 600; font-size: 0.9375rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now.working { color: var(--orange); } .now.waiting { color: var(--blue); }
+.steps { list-style: none; padding: 0 0 0 12px; margin-left: 4px; border-left: 2px solid var(--separator); display: flex; flex-direction: column; gap: 4px;
+  font-size: 0.875rem; color: var(--label-2); min-height: 0; overflow: hidden; }
+.steps li { display: flex; justify-content: space-between; gap: 12px; }
+.steps li span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.steps li span:last-child { flex: none; color: var(--label-3); font-variant-numeric: tabular-nums; }
+.steps li:first-child { color: var(--label); }
+.stats { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: auto; padding-top: 10px; border-top: 0.5px solid var(--separator);
+  font-size: 0.8125rem; color: var(--label-2); }
+.stats b { color: var(--label); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ctx { display: inline-block; width: 54px; height: 4px; border-radius: 2px; background: var(--fill); vertical-align: middle; margin-left: 6px; overflow: hidden; }
+.ctx i { display: block; height: 100%; background: var(--label-2); } .ctx.high i { background: var(--orange); }
+.badge { flex: none; font-size: 0.9375rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.badge::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--green); }
+.badge.working { color: var(--orange); } .badge.working::before { background: var(--orange); animation: blink 1.6s ease-in-out infinite; }
+.badge.idle { color: var(--green); }
+.badge.waiting { color: var(--blue); } .badge.waiting::before { background: var(--blue); }
+@keyframes blink { 50% { opacity: .35; } }
+.ask { background: var(--cell-2); border-radius: var(--radius-md); padding: 16px 18px; box-shadow: inset 0 0 0 2px var(--orange); }
+.ask p { font-weight: 600; }
+.ask code { display: block; font: 0.9375rem/1.4 ui-monospace, Consolas, monospace; color: var(--label-2); margin: 6px 0 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ask .row { display: flex; gap: 10px; }
+.btn { min-height: 44px; padding: 0 20px; border-radius: var(--radius-md); font-weight: 600; }
+.btn-prominent { background: var(--accent-fill); color: #fff; }
+.btn-tinted { background: var(--fill-2); color: var(--accent-text); }
+.empty { color: var(--label-2); margin: auto 0; }
+
+/* music */
+.w-music { align-items: flex-start; }
+.art { width: 72px; height: 72px; border-radius: 14px; background: var(--cell-2) center / cover no-repeat; display: grid; place-items: center; font-size: 2.5rem; margin-bottom: 16px; }
+.art.has { font-size: 0; }
+.prog { width: 100%; display: grid; grid-template-columns: 3em 1fr 3em; gap: 10px; align-items: center; margin-top: 14px; color: var(--label-2); font-size: 0.8125rem; }
+.prog div { height: 4px; border-radius: 2px; background: var(--fill-2); overflow: hidden; } .prog i { display: block; height: 100%; background: var(--label); }
+.prog span:last-child { text-align: right; } .prog[hidden] { display: none; }
+.track { font: 600 1.375rem/1.2 var(--font-display); display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.artist { color: var(--label-2); margin-top: 4px; }
+.controls { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 16px; }
+.round { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; }
+.round:hover { background: var(--fill-2); }
+.round.play { width: 56px; height: 56px; background: var(--label); color: var(--bg); }
+.round svg { width: 22px; height: 22px; fill: currentColor; }
+.vol { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 14px; color: var(--label-2); font-size: 0.9375rem; }
+input[type=range] { flex: 1; accent-color: var(--label); height: 28px; }
+
+/* calendar */
+.month { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; font-size: 0.9375rem; row-gap: 2px; }
+.month .wd { color: var(--label-2); font-size: 0.8125rem; font-weight: 600; padding-bottom: 4px; }
+.month .d { height: 32px; display: grid; place-items: center; position: relative; }
+.month .d.other { color: var(--label-3); }
+.month .d.today span { background: #d70015; color: #fff; font-weight: 600; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; }
+.month .d.has::after { content: ""; position: absolute; bottom: 0; width: 4px; height: 4px; border-radius: 50%; background: var(--label-2); }
+.events { margin-top: 12px; border-top: 0.5px solid var(--separator); overflow: hidden; }
+.ev { display: grid; grid-template-columns: 6px 1fr auto; gap: 12px; align-items: center; padding: 8px 0; font-size: 0.9375rem; }
+.ev::before { content: ""; width: 4px; height: 100%; min-height: 20px; border-radius: 2px; background: var(--accent); }
+.ev b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev span { color: var(--label-2); }
+.hint { color: var(--label-2); font-size: 0.9375rem; padding-top: 12px; }
+.hint code { color: var(--label); background: var(--fill-2); padding: 1px 6px; border-radius: 6px; font-size: 0.875rem; }
+.offline { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); background: var(--cell); color: var(--red);
+  padding: 8px 16px; border-radius: 999px; font-size: 0.9375rem; display: none; }
+
+/* screen saver: no pointer, and the whole board drifts a few pixels each minute so nothing burns in */
+body.saver { cursor: none; }
+.saver .board { transition: transform 2s ease-in-out; }
+/* one board over two screens (?side=left|right): half the widgets each, rows level, and the gap at the bezel shared between them */
+.left .w-weather, .left .w-music, .left .w-cal, .right .w-clock, .right .w-system, .right .w-agents { display: none; }
+.left .board { padding-right: 10px; } .right .board { padding-left: 10px; }
+.left .widget, .right .widget { grid-column: span 6; } .left .w-agents, .right .w-cal { grid-column: 1 / -1; }
+.right .w-cal { display: grid; grid-template: auto 1fr / 1fr 1fr; column-gap: 40px; } .right .w-cal .title { grid-column: 1 / -1; }
+.right .month { align-content: space-evenly; font-size: 1.1875rem; } .right .month .wd { font-size: 0.9375rem; }
+.right .month .d { height: 44px; } .right .month .d.today span { width: 38px; height: 38px; }
+.right .events { margin: 0; border-top: 0; border-left: 0.5px solid var(--separator); padding-left: 40px; font-size: 1.0625rem; } .right .ev { font-size: 1.0625rem; padding: 12px 0; }
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<main class="board">
+  <section class="widget w-clock" aria-label="Clock">
+    <div>
+      <div class="time num" id="time">--:--</div>
+      <div class="date" id="date"></div>
+    </div>
+    <div class="focus">
+      <svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19" fill="none" stroke="var(--fill)" stroke-width="5"/>
+        <circle id="focus-arc" cx="22" cy="22" r="19" fill="none" stroke="var(--orange)" stroke-width="5" stroke-linecap="round" stroke-dasharray="119.4" stroke-dashoffset="119.4" transform="rotate(-90 22 22)"/></svg>
+      <div><div id="focus-label" style="font-weight:600">Focus timer</div><div class="secondary" id="focus-sub" style="font-size:.9375rem">Start it from the island</div></div>
+    </div>
+  </section>
+
+  <section class="widget w-weather" aria-label="Weather">
+    <div class="title"><span style="color:var(--label);font-weight:600;font-size:1.0625rem" id="wx-place">Weather</span><span id="wx-range"></span></div>
+    <div class="wx-now"><div class="wx-icon" id="wx-icon" aria-hidden="true"></div><div class="wx-temp num" id="wx-temp">--°</div></div>
+    <div class="wx-desc" id="wx-desc">Loading weather…</div>
+    <div class="secondary" id="wx-meta"></div>
+    <div class="days" id="wx-days"></div>
+  </section>
+
+  <section class="widget w-system" aria-label="System">
+    <div class="title">System<span id="uptime"></span></div>
+    <div class="meter"><div class="meter-head"><b>CPU</b><span class="num" id="cpu">–</span></div><canvas id="c-cpu" aria-hidden="true"></canvas></div>
+    <div class="meter"><div class="meter-head"><b>GPU</b><span class="num" id="gpu">–</span></div><canvas id="c-gpu" aria-hidden="true"></canvas></div>
+    <div class="meter"><div class="meter-head"><b>Memory</b><span class="num" id="ram">–</span></div><canvas id="c-ram" aria-hidden="true"></canvas></div>
+  </section>
+
+  <section class="widget w-agents" aria-label="Coding agents">
+    <div class="title">Coding Agents<span id="agent-count"></span></div>
+    <div class="secondary" id="usage" style="font-size:.9375rem;margin:-6px 0 8px"></div>
+    <div class="agents" id="agents"></div>
+  </section>
+
+  <section class="widget w-music" aria-label="Now playing">
+    <div class="title" style="width:100%">Now Playing</div>
+    <div class="art" id="art" aria-hidden="true">♫</div>
+    <div class="track" id="track">Not playing</div>
+    <div class="artist" id="artist">Spotify, YouTube or any player</div>
+    <div class="prog" id="prog" hidden><span class="num" id="pos"></span><div><i id="bar"></i></div><span class="num" id="dur"></span></div>
+    <div class="controls">
+      <button class="round" data-key="prev" aria-label="Previous track"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zM9.5 12 18 6v12z"/></svg></button>
+      <button class="round play" data-key="play" aria-label="Play or pause"><svg viewBox="0 0 24 24"><path id="play-icon" d="M8 5v14l11-7z"/></svg></button>
+      <button class="round" data-key="next" aria-label="Next track"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+    </div>
+    <label class="vol">Volume <input type="range" id="vol" min="0" max="100" aria-label="Volume"><span class="num" id="vol-n" style="width:2.5em;text-align:right"></span></label>
+  </section>
+
+  <section class="widget w-cal" aria-label="Calendar">
+    <div class="title"><span style="color:var(--red);font-weight:600;font-size:1.0625rem" id="cal-month"></span></div>
+    <div class="month" id="month"></div>
+    <div class="events" id="events"></div>
+  </section>
+</main>
+<div class="offline" id="offline" role="status">DeskHub service isn't running. Start it with start.ps1.</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const span = ms => { const m = Math.max(0, Math.floor(ms / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+const post = (path) => fetch(path, { method: 'POST' }).catch(() => {});
+
+function tick() {
+  const d = new Date(), h = d.getHours();
+  $('time').innerHTML = `${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?(AM|PM)/i, '')}<small>${h < 12 ? 'AM' : 'PM'}</small>`;
+  $('date').textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+}
+tick(); setInterval(tick, 1000);
+
+const hist = { cpu: [], gpu: [], ram: [] };
+function spark(key, v, color) {
+  const h = hist[key]; h.push(v); if (h.length > 90) h.shift();
+  const c = $('c-' + key), dpr = devicePixelRatio || 1, W = c.clientWidth * dpr, H = c.clientHeight * dpr;
+  c.width = W; c.height = H;
+  const x = c.getContext('2d'), step = W / 89, y = p => H - 2 * dpr - (p / 100) * (H - 4 * dpr);
+  x.beginPath(); h.forEach((p, i) => i ? x.lineTo(i * step, y(p)) : x.moveTo(0, y(p)));
+  x.strokeStyle = color; x.lineWidth = 2 * dpr; x.lineJoin = 'round'; x.stroke();
+  x.lineTo((h.length - 1) * step, H); x.lineTo(0, H); x.closePath(); x.globalAlpha = .14; x.fillStyle = color; x.fill();
+}
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+let volDragging = false, media = null;
+const tokens = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n);
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
+// moves the bar on between answers from the service
+function progress() {
+  const m = media; $('prog').hidden = !(m && m.duration > 0); if ($('prog').hidden) return;
+  const pos = Math.min(m.duration, m.position + (m.playing ? (Date.now() - m.at) / 1000 : 0));
+  $('pos').textContent = clock(pos); $('dur').textContent = clock(m.duration); $('bar').style.width = (100 * pos / m.duration) + '%';
+}
+setInterval(progress, 1000);
+async function poll() {
+  try { render(await (await fetch('/api/state', { cache: 'no-store' })).json()); $('offline').style.display = 'none'; }
+  catch { $('offline').style.display = 'block'; }
+}
+function render(s) {
+  $('cpu').textContent = s.cpu + '%'; spark('cpu', s.cpu, css('--blue'));
+  if (s.gpu) { $('gpu').innerHTML = `${s.gpu.util}%<em>${s.gpu.temp}°C · ${(s.gpu.memUsed / 1024).toFixed(1)} of ${Math.round(s.gpu.memTotal / 1024)} GB</em>`; spark('gpu', s.gpu.util, css('--green')); }
+  $('ram').innerHTML = `${s.ram.pct}%<em>${s.ram.usedGB} of ${s.ram.totalGB} GB</em>`; spark('ram', s.ram.pct, css('--orange'));
+
+  // permission requests first, then a detailed card per agent
+  const now = Date.now(), agents = s.agents || [], asks = s.permissions || [];
+  $('agent-count').textContent = agents.length ? `${agents.filter(a => a.status === 'working').length} working · ${agents.filter(a => a.waiting).length} waiting · ${agents.length} open` : '';
+  $('agents').innerHTML = asks.map(p => `
+    <div class="ask" role="alert">
+      <p>${esc(p.title || p.project || 'Claude Code')} wants to use ${esc(p.tool)}</p>
+      <code title="${esc(p.detail)}">${esc(p.detail)}</code>
+      <div class="row">${p.questions ? `<button class="btn btn-tinted" data-decide="expire" data-id="${p.id}">Answer on the island or in the terminal</button>` : `<button class="btn btn-prominent" data-decide="allow" data-id="${p.id}">Allow</button>
+        <button class="btn btn-tinted" data-decide="deny" data-id="${p.id}">Deny</button>`}</div>
+    </div>`).join('') + (agents.length ? agents.map(a => agentCard(a, now, agents.length === 1 ? 10 : agents.length === 2 ? 5 : 3)).join('')
+    : '<p class="empty">No coding agents running. Start Claude Code, Codex or T3 Code and they appear here.</p>');
+
+  const m = s.media;
+  media = m ? { ...m, at: now } : null;
+  $('track').textContent = m ? m.title : 'Not playing';
+  $('artist').textContent = m ? [m.artist, m.app].filter(Boolean).join(' · ') : 'Spotify, YouTube or any player';
+  $('play-icon').setAttribute('d', m && m.playing ? 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z' : 'M8 5v14l11-7z');
+  const art = m && m.art ? `url("/api/art?k=${encodeURIComponent(m.art)}")` : '';
+  if ($('art').style.backgroundImage !== art) { $('art').style.backgroundImage = art; $('art').classList.toggle('has', !!art); }
+  progress();
+  const u = s.usage;
+  $('usage').textContent = u ? `Claude today: ${tokens(u.todayTokens)} tokens · ${u.todayReplies} replies · last 5 h ${tokens(u.fiveHourTokens)}` : '';
+  if (!volDragging && s.volume >= 0) { $('vol').value = s.volume; $('vol-n').textContent = s.volume + '%'; }
+
+  const f = s.focus;
+  if (f && f.endsAt) {
+    const left = Math.max(0, new Date(f.endsAt) - now), total = f.minutes * 60000;
+    $('focus-label').textContent = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')} left`;
+    $('focus-sub').textContent = 'Focus timer';
+    $('focus-arc').setAttribute('stroke-dashoffset', 119.4 * (left / total));
+  } else { $('focus-label').textContent = 'Focus timer'; $('focus-sub').textContent = 'Start it from the island'; $('focus-arc').setAttribute('stroke-dashoffset', 119.4); }
+
+  calendar(s.calendar);
+  if (!wxLoaded) weather(s.location);
+}
+// 'claude-opus-5-5' -> 'Opus 5.5'
+const modelName = m => { const x = /claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(m || ''); return x ? x[1][0].toUpperCase() + x[1].slice(1) + ' ' + x[2] + (x[3] ? '.' + x[3] : '') : (m || ''); };
+const ago = (iso, now) => { if (!iso) return ''; const s = Math.max(0, (now - new Date(iso)) / 1000); return s < 60 ? 'just now' : span(s * 1000) + ' ago'; };
+function agentCard(a, now, maxSteps) {
+  const state = a.status === 'working' ? 'working' : a.waiting ? 'waiting' : 'idle';
+  const badge = state === 'working' ? 'Working · ' + span(now - new Date(a.workSince || now)) : state === 'waiting' ? 'Waiting for you' : 'Ready';
+  const nowText = state === 'working' ? (a.activity || 'Working') : a.summary ? (state === 'waiting' ? 'Done: ' : 'Last: ') + a.summary : state === 'waiting' ? 'Done, waiting for your reply' : 'Ready for a task';
+  const path = (a.cwd || a.project || 'terminal').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~');
+  const git = a.git && a.git.branch ? ` · <span class="branch">${esc(a.git.branch)}</span>${a.git.changed ? ` ${a.git.changed} changed file${a.git.changed > 1 ? 's' : ''}` : ''}` : '';
+  const steps = (a.steps || []).slice(0, maxSteps);
+  const win = a.context > 200000 ? 1000000 : 200000, pct = Math.min(100, Math.round(100 * a.context / win));
+  return `
+    <div class="card ${state}" data-focus="${a.id}" role="button" tabindex="0" aria-label="Show ${esc(a.title || a.kind)}">
+      <div class="card-head"><b>${esc(a.title || a.project || a.kind)}</b><span class="badge ${state}">${badge}</span></div>
+      <div class="meta">${esc(a.kind)} · ${esc(path)}${git}</div>
+      ${a.task ? `<div class="task"><em>You asked ${ago(a.taskAt, now)}</em><span>${esc(a.task)}</span></div>` : ''}
+      <div class="now ${state}">${esc(nowText)}</div>
+      ${steps.length ? `<ul class="steps" aria-label="Recent steps">${steps.map(x => `<li><span>${esc(x.text)}</span><span>${ago(x.at, now)}</span></li>`).join('')}</ul>` : ''}
+      <div class="stats">
+        ${a.model ? `<span><b>${esc(modelName(a.model))}</b></span>` : ''}
+        ${a.context ? `<span>Context <b>${tokens(a.context)}</b> of ${tokens(win)}<span class="ctx${pct >= 80 ? ' high' : ''}"><i style="width:${pct}%"></i></span></span>` : ''}
+        ${a.tokens ? `<span>Tokens 24 h <b>${tokens(a.tokens)}</b></span>` : ''}
+        <span>Open <b>${span(now - new Date(a.since))}</b></span>
+        ${a.lastAt ? `<span>Last active <b>${ago(a.lastAt, now)}</b></span>` : ''}
+        <span>CPU <b>${a.cpu}%</b></span>
+      </div>
+    </div>`;
+}
+poll(); setInterval(poll, 2000);
+
+// opened as the screen saver (?saver=1)
+if (new URLSearchParams(location.search).has('saver')) {
+  document.body.classList.add('saver');
+  const side = new URLSearchParams(location.search).get('side'); if (side === 'left' || side === 'right') document.body.classList.add(side);
+  let k = 0; setInterval(() => { k = (k + 1) % 4; document.querySelector('.board').style.transform = `translate(${[0, 4, 4, 0][k]}px, ${[0, 0, 4, 4][k]}px)`; }, 60000);
+}
+
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset && e.target.dataset.focus) e.target.click(); });
+document.addEventListener('click', e => {
+  const t = e.target.closest('button, [data-focus]'); if (!t) return;
+  if (t.dataset.key) post('/api/media?key=' + t.dataset.key);
+  if (t.dataset.focus) post('/api/focus?id=' + t.dataset.focus);
+  if (t.dataset.decide) { post(`/api/decide?id=${t.dataset.id}&d=${t.dataset.decide}`); t.closest('.ask').remove(); }
+});
+$('vol').addEventListener('input', e => { volDragging = true; $('vol-n').textContent = e.target.value + '%'; });
+$('vol').addEventListener('change', e => { post('/api/volume?v=' + e.target.value); setTimeout(() => volDragging = false, 1500); });
+
+function calendar(cal) {
+  const d = new Date(), y = d.getFullYear(), m = d.getMonth();
+  $('cal-month').textContent = d.toLocaleDateString([], { month: 'long', year: 'numeric' });
+  const events = (cal.events || []).map(e => ({ ...e, d: new Date(e.start) }));
+  const has = new Set(events.map(e => e.d.toDateString()));
+  const start = new Date(y, m, 1 - ((new Date(y, m, 1).getDay() + 6) % 7));
+  let html = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(w => `<div class="wd">${w}</div>`).join('');
+  for (let i = 0; i < 42; i++) {
+    const c = new Date(start); c.setDate(start.getDate() + i);
+    if (i >= 35 && c.getMonth() !== m) break;
+    const cls = ['d', c.getMonth() !== m && 'other', c.toDateString() === d.toDateString() && 'today', has.has(c.toDateString()) && 'has'].filter(Boolean).join(' ');
+    html += `<div class="${cls}"><span>${c.getDate()}</span></div>`;
+  }
+  $('month').innerHTML = html;
+  if (!cal.configured) {
+    $('events').innerHTML = `<p class="hint">Add your Google Calendar: copy its <b>secret address in iCal format</b> into <code>icsUrl</code> in DeskHub&rsquo;s <code>config.json</code>.</p>`;
+  } else if (cal.error) {
+    $('events').innerHTML = `<p class="hint">${esc(cal.error)}. Check the link in config.json.</p>`;
+  } else {
+    const up = events.filter(e => e.d >= new Date(new Date().toDateString())).slice(0, 5);
+    $('events').innerHTML = up.length ? up.map(e => `<div class="ev"><b>${esc(e.title)}</b><span>${e.d.toLocaleDateString([], { day: 'numeric', month: 'short' })}${e.allDay ? '' : ', ' + e.d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span></div>`).join('')
+      : '<p class="hint">No events in the next 30 days.</p>';
+  }
+}
+
+const WX = { 0: ['☀️', 'Clear'], 1: ['🌤️', 'Mostly Clear'], 2: ['⛅', 'Partly Cloudy'], 3: ['☁️', 'Cloudy'], 45: ['🌫️', 'Fog'], 48: ['🌫️', 'Fog'],
+  51: ['🌦️', 'Light Drizzle'], 53: ['🌦️', 'Drizzle'], 55: ['🌧️', 'Heavy Drizzle'], 61: ['🌦️', 'Light Rain'], 63: ['🌧️', 'Rain'], 65: ['🌧️', 'Heavy Rain'],
+  71: ['🌨️', 'Light Snow'], 73: ['🌨️', 'Snow'], 75: ['❄️', 'Heavy Snow'], 80: ['🌦️', 'Showers'], 81: ['🌧️', 'Showers'], 82: ['⛈️', 'Heavy Showers'],
+  95: ['⛈️', 'Thunderstorm'], 96: ['⛈️', 'Thunderstorm'], 99: ['⛈️', 'Thunderstorm'] };
+let wxLoaded = false;
+async function locate(loc) {
+  if (loc.lat != null && loc.lon != null) return { lat: loc.lat, lon: loc.lon, city: loc.city || '' };
+  if (loc.city) {
+    const g = await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(loc.city)}`)).json();
+    if (g.results?.length) return { lat: g.results[0].latitude, lon: g.results[0].longitude, city: g.results[0].name };
+  }
+  const cached = JSON.parse(localStorage.getItem('deskhub-loc') || 'null');
+  if (cached && Date.now() - cached.at < 864e5) return cached;
+  const ip = await (await fetch('https://ipapi.co/json/')).json();   // approximate city from the internet connection
+  const found = { lat: ip.latitude, lon: ip.longitude, city: ip.city, at: Date.now() };
+  localStorage.setItem('deskhub-loc', JSON.stringify(found));
+  return found;
+}
+async function weather(loc) {
+  wxLoaded = true;
+  try {
+    const p = await locate(loc);
+    const w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}&timezone=auto&forecast_days=5` +
+      '&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min')).json();
+    const c = w.current, [icon, desc] = WX[c.weather_code] || ['🌡️', ''];
+    $('wx-place').textContent = p.city || 'Weather';
+    $('wx-range').textContent = `H ${Math.round(w.daily.temperature_2m_max[0])}°  L ${Math.round(w.daily.temperature_2m_min[0])}°`;
+    $('wx-icon').textContent = icon;
+    $('wx-temp').textContent = Math.round(c.temperature_2m) + '°';
+    $('wx-desc').textContent = desc;
+    $('wx-meta').textContent = `Feels like ${Math.round(c.apparent_temperature)}° · Humidity ${c.relative_humidity_2m}% · Wind ${Math.round(c.wind_speed_10m)} km/h`;
+    $('wx-days').innerHTML = w.daily.time.map((t, i) => `<div class="day"><b>${i ? new Date(t).toLocaleDateString([], { weekday: 'short' }) : 'Today'}</b>` +
+      `<span aria-hidden="true">${(WX[w.daily.weather_code[i]] || ['🌡️'])[0]}</span><i>${Math.round(w.daily.temperature_2m_max[i])}° <em>${Math.round(w.daily.temperature_2m_min[i])}°</em></i></div>`).join('');
+  } catch { $('wx-desc').textContent = 'Weather unavailable. Set "city" in config.json.'; }
+  setTimeout(() => { wxLoaded = false; }, 15 * 60 * 1000);
+}
+</script>
+</body>
+</html>
