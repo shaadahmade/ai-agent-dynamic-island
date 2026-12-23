@@ -4,6 +4,12 @@ A dynamic island, a macOS-style dock and a dashboard screen saver for Windows. B
 
 Everything runs on your PC. Nothing is sent anywhere unless you turn on Gmail, GitHub or phone alerts.
 
+![The dock: icons lift as the mouse passes over them](docs/dock.gif)
+
+| Island | DeskHub app |
+|---|---|
+| ![Island bubbles for Gmail, GitHub and notifications](docs/island.png) | ![DeskHub app with switches for the island, dock and screen saver](docs/app.png) |
+
 ## Features
 
 ### Island (top of the screen)
