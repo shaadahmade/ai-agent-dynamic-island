@@ -4,6 +4,8 @@ A dynamic island, a macOS-style dock and a dashboard screen saver for Windows. B
 
 Everything runs on your PC. Nothing is sent anywhere unless you turn on Gmail, GitHub or phone alerts.
 
+![The island: the Claude Code pill opens into every session, with its task, last reply, model and context use](docs/island-agents.gif)
+
 ![The dock: icons lift as the mouse passes over them](docs/dock.gif)
 
 | Island | DeskHub app |
