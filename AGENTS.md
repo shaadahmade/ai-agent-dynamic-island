@@ -18,10 +18,10 @@ Follow these steps when a user asks you to install DeskHub on their Windows PC. 
 
 ```powershell
 $exe = Join-Path $env:TEMP 'DeskHub-Setup.exe'
-Invoke-WebRequest 'https://github.com/shaadahmade/DeskHub/releases/latest/download/DeskHub-Setup.exe' -OutFile $exe
+Invoke-WebRequest 'https://github.com/shaadahmade/ai-agent-dynamic-island/releases/latest/download/DeskHub-Setup.exe' -OutFile $exe
 ```
 
-Or, if GitHub CLI is signed in: `gh release download --repo shaadahmade/DeskHub --pattern DeskHub-Setup.exe --dir $env:TEMP`.
+Or, if GitHub CLI is signed in: `gh release download --repo shaadahmade/ai-agent-dynamic-island --pattern DeskHub-Setup.exe --dir $env:TEMP`.
 
 ## 2. Install silently
 

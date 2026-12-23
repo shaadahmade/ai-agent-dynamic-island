@@ -1,4 +1,4 @@
-# DeskHub
+# DeskHub: Dynamic Island for AI coding agents on Windows
 
 A dynamic island, a macOS-style dock and a dashboard screen saver for Windows. Built for people who run coding agents (Claude Code, Codex, Cursor) and want to see what they're doing without switching windows.
 
@@ -32,7 +32,7 @@ Everything runs on your PC. Nothing is sent anywhere unless you turn on Gmail, G
 
 ## Install
 
-1. Download `DeskHub-Setup.exe` from the [latest release](https://github.com/shaadahmade/DeskHub/releases/latest).
+1. Download `DeskHub-Setup.exe` from the [latest release](https://github.com/shaadahmade/ai-agent-dynamic-island/releases/latest).
 2. Run it and click **Yes**. The island and dock appear a few seconds later.
 3. Optional: when it asks, let it set up GitHub. It installs Git and GitHub CLI if needed and signs you in through your browser.
 
@@ -77,7 +77,7 @@ Go to **Settings > Apps > Installed apps > DeskHub > Uninstall**. This puts back
 ## Building from source
 
 ```powershell
-git clone https://github.com/shaadahmade/DeskHub
+git clone https://github.com/shaadahmade/ai-agent-dynamic-island
 cd DeskHub
 powershell -ExecutionPolicy Bypass -File package\build.ps1   # makes package\DeskHub-Setup.exe
 ```
