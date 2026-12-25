@@ -147,6 +147,56 @@ public static class DeskNative {
     return pids.ToArray();
   }
 
+  // sound devices: which are plugged in, which is the default, and making one the default (what Windows' sound settings call)
+  [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDeviceInfo { int Activate(ref Guid id, int ctx, IntPtr p, out IntPtr o); int OpenPropertyStore(int access, out IPropStore s); int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id); }
+  [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropStore { int GetCount(out uint n); int GetAt(uint i, out PKey k); int GetValue(ref PKey k, out PropVar v); }
+  struct PKey { public Guid fmt; public int pid; }
+  [StructLayout(LayoutKind.Sequential)] struct PropVar { public ushort vt; ushort a, b, c; public IntPtr p; IntPtr q; }
+  [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar v);
+  [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDeviceEnumeratorInfo { int EnumAudioEndpoints(int flow, int state, out IMMDeviceInfoCollection c); int GetDefaultAudioEndpoint(int flow, int role, out IMMDeviceInfo d); }
+  [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDeviceInfoCollection { int GetCount(out uint n); int Item(uint i, out IMMDeviceInfo d); }
+  [Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPolicyConfig { int _0(); int _1(); int _2(); int _3(); int _4(); int _5(); int _6(); int _7(); int _8(); int _9(); int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role); }
+  [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")] class PolicyConfigClient { }
+  // "id|1 or 0 for the default|name" per plugged-in device; flow 0 speakers, 1 microphones
+  public static string[] AudioDevices(int flow) {
+    var list = new System.Collections.Generic.List<string>();
+    try {
+      var e = (IMMDeviceEnumeratorInfo)new MMDeviceEnumerator(); string def = ""; IMMDeviceInfo d;
+      if (e.GetDefaultAudioEndpoint(flow, 1, out d) == 0) d.GetId(out def);
+      IMMDeviceInfoCollection c; uint n;
+      if (e.EnumAudioEndpoints(flow, 1, out c) != 0) return list.ToArray();
+      c.GetCount(out n);
+      var key = new PKey { fmt = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };   // friendly name
+      for (uint i = 0; i < n; i++) {
+        c.Item(i, out d); string id; d.GetId(out id); string name = id; IPropStore s; PropVar v;
+        if (d.OpenPropertyStore(0, out s) == 0 && s.GetValue(ref key, out v) == 0) { if (v.vt == 31) name = Marshal.PtrToStringUni(v.p); PropVariantClear(ref v); }
+        list.Add(id + "|" + (id == def ? "1" : "0") + "|" + name);
+      }
+    } catch { }
+    return list.ToArray();
+  }
+  // for every role (games, media, calls), so it matches choosing it in Windows' settings
+  public static bool SetAudioDefault(string id) {
+    try { var p = (IPolicyConfig)new PolicyConfigClient(); for (int r = 0; r < 3; r++) Marshal.ThrowExceptionForHR(p.SetDefaultEndpoint(id, r)); cached = null; return true; }
+    catch { return false; }
+  }
+
+  // screens, as Win+P sets them: 1 this screen only, 2 duplicate, 4 extend, 8 second screen only, 0 unknown
+  [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+  [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint paths, IntPtr p, ref uint modes, IntPtr m, out int topology);
+  [DllImport("user32.dll")] static extern int SetDisplayConfig(uint paths, IntPtr p, uint modes, IntPtr m, uint flags);
+  public static int DisplayMode() {
+    uint np, nm; if (GetDisplayConfigBufferSizes(4, out np, out nm) != 0) return 0;   // 4: the saved layout, which carries the mode
+    IntPtr p = Marshal.AllocHGlobal((int)np * 72 + 72), m = Marshal.AllocHGlobal((int)nm * 64 + 64);
+    try { int t; return QueryDisplayConfig(4, ref np, p, ref nm, m, out t) == 0 ? t : 0; } finally { Marshal.FreeHGlobal(p); Marshal.FreeHGlobal(m); }
+  }
+  public static bool SetDisplayMode(int mode) { return (mode == 1 || mode == 2 || mode == 4 || mode == 8) && SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, 0x80 | (uint)mode) == 0; }   // 0x80: apply
+
   [DllImport("user32.dll")] public static extern bool LockWorkStation();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr r);
   // tells open windows the light/dark setting changed, so they repaint without a sign-out
@@ -406,5 +456,83 @@ public static class DeskMail {
       } catch (Exception) { return w.Value; }
     });
     return System.Text.RegularExpressions.Regex.Replace(v, @"[\p{Cc}\p{Cf}\s]+", " ").Trim();   // also drops marks that can turn text around
+  }
+}
+
+// Short interface sounds, made here as tones so nothing is downloaded. One switch turns them all off.
+public static class DeskSfx {
+  public static bool On = true;
+  static readonly System.Collections.Generic.Dictionary<string, System.Media.SoundPlayer> cache = new System.Collections.Generic.Dictionary<string, System.Media.SoundPlayer>();
+  public static void Play(string name) {
+    if (!On) return;
+    try {
+      System.Media.SoundPlayer p;
+      lock (cache) {
+        if (!cache.TryGetValue(name, out p)) { byte[] w = Make(name); if (w == null) return; p = new System.Media.SoundPlayer(new System.IO.MemoryStream(w)); p.Load(); cache[name] = p; }
+      }
+      p.Play();   // returns at once; a new sound cuts off the one before
+    } catch { }
+  }
+  // each tone: start Hz, end Hz, length ms, delay ms
+  public static byte[] Make(string name) {
+    double[][] t;
+    switch (name) {
+      case "pop":   t = new[] { new[] { 520.0, 860, 60, 0 } }; break;                                  // something opens
+      case "tick":  t = new[] { new[] { 1900.0, 1700, 18, 0 } }; break;                                // a choice is made
+      case "close": t = new[] { new[] { 640.0, 380, 80, 0 } }; break;                                  // something goes away
+      case "ok":    t = new[] { new[] { 880.0, 880, 90, 0 }, new[] { 1318.5, 1318.5, 160, 70 } }; break;  // allowed, sent
+      case "chime": t = new[] { new[] { 1318.5, 1318.5, 240, 0 }, new[] { 1760.0, 1760, 360, 120 } }; break;  // something needs you
+      default: return null;
+    }
+    const int rate = 44100; int len = 0;
+    foreach (var x in t) len = Math.Max(len, (int)((x[2] + x[3]) * rate / 1000));
+    var s = new double[len];
+    foreach (var x in t) {
+      int n = (int)(x[2] * rate / 1000), off = (int)(x[3] * rate / 1000); double ph = 0;
+      for (int i = 0; i < n; i++) {
+        double k = (double)i / n; ph += 2 * Math.PI * (x[0] + (x[1] - x[0]) * k) / rate;
+        double env = Math.Min(1, i / (rate * 0.003)) * Math.Pow(1 - k, 3);   // 3 ms rise so it doesn't click, then a soft fall
+        s[off + i] += 0.2 * env * (Math.Sin(ph) + 0.2 * Math.Sin(2 * ph));
+      }
+    }
+    var ms = new System.IO.MemoryStream(); var w = new System.IO.BinaryWriter(ms);
+    w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + len * 2); w.Write(Encoding.ASCII.GetBytes("WAVEfmt ")); w.Write(16);
+    w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
+    w.Write(Encoding.ASCII.GetBytes("data")); w.Write(len * 2);
+    foreach (var v in s) w.Write((short)(Math.Max(-1.0, Math.Min(1.0, v)) * 32767));
+    w.Flush(); return ms.ToArray();
+  }
+}
+
+// Types into another program's console without bringing its window forward. It detaches this process
+// from its own console first, so it is only called from a short helper process, never from DeskHub itself.
+public static class DeskConsole {
+  [DllImport("kernel32.dll")] static extern bool FreeConsole();
+  [DllImport("kernel32.dll")] static extern bool AttachConsole(uint pid);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool WriteConsoleInputW(IntPtr h, ConRec[] recs, uint n, out uint written);
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct ConKey { public int down; public ushort repeat, vk, scan; public char ch; public uint state; }
+  [StructLayout(LayoutKind.Explicit, CharSet = CharSet.Unicode)] struct ConRec { [FieldOffset(0)] public ushort type; [FieldOffset(4)] public ConKey key; }
+  static ConRec Rec(char c, ushort vk, bool down) { var r = new ConRec(); r.type = 1; r.key.down = down ? 1 : 0; r.key.repeat = 1; r.key.vk = vk; r.key.ch = c; return r; }
+  static bool Write(IntPtr h, System.Collections.Generic.List<ConRec> l) { uint w; return l.Count == 0 || (WriteConsoleInputW(h, l.ToArray(), (uint)l.Count, out w) && w == l.Count); }
+  // text, then after a pause the key vk (13 Enter, 27 Esc, 0 none): sent apart, so the app sees typing and then a separate keypress
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint GetConsoleTitleW(StringBuilder b, uint n);
+  // the console's title, which Windows Terminal shows as the name of its tab
+  public static string Title(int pid) { FreeConsole(); if (!AttachConsole((uint)pid)) return ""; var b = new StringBuilder(1024); GetConsoleTitleW(b, 1024); FreeConsole(); return b.ToString(); }
+  public static bool Send(int pid, string text, int vk) {
+    FreeConsole();
+    if (!AttachConsole((uint)pid)) return false;
+    IntPtr h = CreateFileW("CONIN$", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return false;
+    try {
+      var l = new System.Collections.Generic.List<ConRec>();
+      foreach (char c in text ?? "") { l.Add(Rec(c, 0, true)); l.Add(Rec(c, 0, false)); }
+      if (!Write(h, l)) return false;
+      if (vk == 0) return true;
+      System.Threading.Thread.Sleep(l.Count > 0 ? 200 : 0);
+      l.Clear(); char k = vk == 13 ? '\r' : vk == 27 ? (char)27 : '\0'; l.Add(Rec(k, (ushort)vk, true)); l.Add(Rec(k, (ushort)vk, false));
+      return Write(h, l);
+    } finally { CloseHandle(h); }
   }
 }

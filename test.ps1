@@ -237,6 +237,21 @@ $gd = @'
  {"number":4,"title":"broken","url":"u4","updatedAt":"2026-12-01T00:00:00Z","isDraft":false,"reviewDecision":"APPROVED","mergeable":"MERGEABLE","repository":{"nameWithOwner":"a/b"},"commits":{"nodes":[{"commit":{"oid":"7","statusCheckRollup":{"state":"FAILURE"}}}]}}]}}
 '@ | ConvertFrom-Json
 $gi = @(Get-GitHubItems $gd ([datetime]'2026-12-19'))
+$rp = @(Get-GitHubRepos ('{"viewer":{"repositories":{"nodes":[{"nameWithOwner":"a/one","pushedAt":"2026-12-19T09:00:00Z","stargazerCount":3,"url":"https://github.com/a/one","isPrivate":true,"pullRequests":{"totalCount":2},"defaultBranchRef":{"name":"main","target":{"oid":"1","statusCheckRollup":{"state":"FAILURE"}}}},{"nameWithOwner":"a/two","pushedAt":"2026-12-18T09:00:00Z","stargazerCount":0,"url":"u2","isPrivate":false,"pullRequests":{"totalCount":0},"defaultBranchRef":{"name":"dev","target":{"oid":"2","statusCheckRollup":null}}},{"nameWithOwner":"a/empty","pushedAt":null}]}}}' | ConvertFrom-Json))
+Check 'github repos' ($rp.Count -eq 2 -and $rp[0].name -eq 'one' -and $rp[0].state -eq 'failed' -and $rp[0].line -eq "private · main · failed · $([char]0x2605) 3 · 2 open PRs" -and $rp[1].line -eq 'dev' -and $rp[1].state -eq '')
+$gx = @(Get-GitHubItems ('{"viewer":{"repositories":{"nodes":[]}},"asked":{"nodes":[{"number":7,"title":"r","url":"u7","createdAt":"2026-12-18T00:00:00Z","author":{"login":"bo"},"repository":{"nameWithOwner":"a/b"}}]},"mine":{"nodes":[{"number":5,"title":"clash","url":"u5","updatedAt":"2026-12-18T00:00:00Z","isDraft":false,"mergeable":"CONFLICTING","headRefName":"feat","repository":{"nameWithOwner":"a/b"},"commits":{"nodes":[{"commit":{"oid":"1","statusCheckRollup":{"state":"PENDING"}}}]}}]},"assigned":{"nodes":[{"number":9,"title":"bug","url":"u9","updatedAt":"2026-11-01T00:00:00Z","repository":{"nameWithOwner":"a/b"}}]},"mentioned":{"nodes":[{"number":9,"title":"bug","url":"u9","updatedAt":"2026-11-01T00:00:00Z","repository":{"nameWithOwner":"a/b"}},{"number":3,"title":"hi","url":"u3","updatedAt":"2026-12-18T00:00:00Z","repository":{"nameWithOwner":"a/c"}},{"number":2,"title":"old","url":"u2","updatedAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"a/c"}}]}}' | ConvertFrom-Json) ([datetime]'2026-12-19'))
+Check 'github conflicts, assigned, mentions' ((($gx | ForEach-Object { "$($_.kind) $($_.pr)" }) -join ',') -eq 'conflict 5,review 7,assigned ,mention ' -and $gx[0].branch -eq 'feat' -and $gx[2].text -eq 'Assigned to you: #9 bug' -and $gx[3].text -eq 'Mentioned you: #3 hi')
+$nw = @(Get-RepoNews @([pscustomobject]@{ name = 'x'; stars = 1; forks = 0; issues = 2 }, [pscustomobject]@{ name = 'y'; stars = 5; forks = 1; issues = 0 }) @([pscustomobject]@{ name = 'x'; stars = 3; forks = 1; issues = 2 }, [pscustomobject]@{ name = 'y'; stars = 5; forks = 1; issues = 1 }, [pscustomobject]@{ name = 'z'; stars = 9; forks = 9; issues = 9 }))
+$days = @('2026-12-19:0', '2026-12-18:2', '2026-12-17:1', '2026-12-16:0', '2026-12-15:5') | ForEach-Object { $a = $_ -split ':'; [pscustomobject]@{ date = $a[0]; contributionCount = [int]$a[1] } }
+$st = Get-Streak $days ([datetime]'2026-12-19'); $st2 = Get-Streak $days ([datetime]'2026-12-18'); $st3 = Get-Streak $days ([datetime]'2026-12-21')
+Check 'github streak' ($st.today -eq 0 -and $st.streak -eq 2 -and $st2.today -eq 2 -and $st2.streak -eq 2 -and $st3.streak -eq 0)
+$ib = @(Get-InboxItems ('[{"id":"1","reason":"review_requested","updated_at":"2026-12-19T08:00:00Z","subject":{"title":"Add x","url":"https://api.github.com/repos/a/b/pulls/12","type":"PullRequest"},"repository":{"full_name":"a/b","private":true}},{"id":"2","reason":"mention","updated_at":"2026-12-19T08:00:00Z","subject":{"title":"v2","url":"https://api.github.com/repos/a/b/releases/5","type":"Release"},"repository":{"full_name":"a/b","private":false}},{"id":"3","reason":"x","updated_at":"2026-12-19T08:00:00Z","subject":{"title":"t","url":"https://api.github.com/repos/a/b/issues/3"},"repository":{"full_name":"a/b"}}]' | ConvertFrom-Json | ForEach-Object { $_ }))
+Check 'github inbox' ($ib.Count -eq 3 -and $ib[0].url -eq 'https://github.com/a/b/pull/12' -and $ib[0].why -eq 'review requested' -and $ib[0].private -and $ib[1].url -eq 'https://github.com/a/b' -and $ib[2].url -eq 'https://github.com/a/b/issues/3')
+$rc = @(Get-GitHubRepos ('{"viewer":{"repositories":{"nodes":[{"nameWithOwner":"a/one","pushedAt":"2026-12-19T09:00:00Z","url":"u","defaultBranchRef":{"name":"main","target":{"oid":"1","messageHeadline":"Fix it","author":{"name":"Al","user":{"login":"al1"}}}}},{"nameWithOwner":"a/two","pushedAt":"2026-12-19T09:00:00Z","url":"u","defaultBranchRef":{"name":"main","target":{"oid":"2","messageHeadline":"Hi","author":{"name":"Bo","user":null}}}}]}}}' | ConvertFrom-Json))
+Check 'github repo commit' ($rc[0].commit -eq 'al1: Fix it' -and $rc[1].commit -eq 'Bo: Hi' -and $rc[0].full -eq 'a/one' -and -not $rc[0].private)
+$cp = Get-CheckProgress ('{"contexts":{"nodes":[{"status":"COMPLETED","startedAt":"2026-12-19T09:50:00Z"},{"status":"IN_PROGRESS","startedAt":"2026-12-19T09:51:00Z"}]}}' | ConvertFrom-Json) ([datetime]'2026-12-19T10:00:00Z')
+Check 'check progress counts' ($cp.done -eq 1 -and $cp.total -eq 2)
+Check 'github repo news' (($nw -join '|') -eq "$([char]0x2605) 2 new stars on x|New fork of x|New issue on y")
 Check 'github items'   ((($gi | ForEach-Object { "$($_.kind) $($_.repo)" }) -join ',') -eq 'failed a/new,failed a/b,review a/b,ready a/b' -and $gi[0].text -eq 'Build failed on dev: deploy' -and $gi[0].url -eq 'https://github.com/a/new/commit/3/checks' -and $gi[1].text -eq 'Checks failed: #4 broken')
 $gr = @'
 {"viewer":{"repositories":{"nodes":[
@@ -273,4 +288,59 @@ $gn = [DockMotion]::Strips; $gy = New-Object double[] ($gn + 1); $gl = New-Objec
 [DockMotion]::Lines($true, 1, 100, 100, 800, 600, 500, 1050, $gy, $gl, $gr); $g1 = @($gy | Where-Object { $_ -ne 1050 }).Count -eq 0 -and [Math]::Abs(($gl[0] + $gr[0]) / 2 - 500) -lt 0.01
 Check 'genie shape'    ($g0 -and $gm -and $g1)
 [DockMotion]::Lines($false, 1, 100, 100, 800, 600, 0, 0, $gy, $gl, $gr); Check 'zoom ends in place' ($gy[0] -eq 100 -and $gy[$gn] -eq 700 -and $gl[0] -eq 100 -and $gr[0] -eq 900)
+$tail = @(
+  'tLine","type":"assistant"}'   # a cut first line
+  '{"type":"user","message":{"role":"user","content":"fix the login bug"},"timestamp":"2026-01-01T10:00:00Z"}'
+  '{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}'
+  '{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued..."}}'
+  '{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}'
+  '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at it."},{"type":"tool_use","name":"Read","input":{"file_path":"C:\\app\\login.ts"}}]},"timestamp":"2026-01-01T10:00:05Z"}'
+  '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"lots of file text"}]}}'
+  '{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"helper chatter"}]}}'
+  '{"type":"assistant","message":{"content":[{"type":"text","text":"Fixed."}]}}'
+) -join "`n"
+$cv = @(Read-Conversation $tail 40)
+Check 'conversation: prompts, replies and steps in order' (($cv | ForEach-Object { "$($_.who):$($_.text)" }) -join '|' -eq 'you:fix the login bug|claude:Looking at it.|tool:Reading login.ts|claude:Fixed.')
+Check 'conversation: keeps only the newest' ((@(Read-Conversation $tail 2) | ForEach-Object text) -join '|' -eq 'Reading login.ts|Fixed.')
+$w = [DeskSfx]::Make('chime'); $size = [BitConverter]::ToInt32($w, 40)
+Check 'sound effects: valid wav' ([Text.Encoding]::ASCII.GetString($w, 0, 4) -eq 'RIFF' -and $size -eq $w.Length - 44 -and $size -eq 2 * [int](0.48 * 44100) -and -not [DeskSfx]::Make('nope'))
+$pt = ConvertTo-PlainText "**Session 1** is done.`n`n- **1.** a ``fix```n| a | b |`n|---|---|`n| x | y |"
+Check 'plain text from markdown' ($pt -eq ("Session 1 is done.`n" + [char]0x2022 + " 1. a fix`na  b`nx  y"))
+# orchestrator notes: newest last, long text cut, only the last 30 kept (in a throwaway data folder)
+$keep = $env:LOCALAPPDATA; $env:LOCALAPPDATA = Join-Path $env:TEMP "dh-test-$PID"; [void](New-Item -ItemType Directory "$env:LOCALAPPDATA\DeskHub" -Force)
+try {
+  1..31 | ForEach-Object { [void](powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'orchestrate.ps1') note "update $_") }
+  [void](powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'orchestrate.ps1') note ('x' * 200))
+  $n = @(Get-Content "$env:LOCALAPPDATA\DeskHub\orch-notes.json" -Raw | ConvertFrom-Json | ForEach-Object { $_ })   # PS 5.1 hands a JSON array over as one item
+  Check 'orchestrator notes: newest kept, long cut' ($n.Count -eq 30 -and $n[0].text -eq 'update 3' -and $n[-1].text.Length -eq 92)
+$od = Join-Path $env:LOCALAPPDATA 'DeskHub\orchestrator\o2'; [void](New-Item -ItemType Directory $od -Force)
+Push-Location $od; [void](powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'orchestrate.ps1') note 'from two'); Pop-Location
+$n = @(Get-Content "$env:LOCALAPPDATA\DeskHub\orch-notes.json" -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+Check 'orchestrator notes: tagged by orchestrator folder' ($n[-1].text -eq 'from two' -and $n[-1].orch -eq 'o2' -and $n[-2].orch -eq '')
+Push-Location $od; [void](powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'orchestrate.ps1') orchestrator $env:TEMP sessions); Pop-Location
+$rq = @(Get-ChildItem "$env:LOCALAPPDATA\DeskHub\orch-requests" -Filter *.json | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json })
+[void](powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'orchestrate.ps1') orchestrator 'C:\no\such\folder' 2>&1); $bad = $LASTEXITCODE
+Check 'orchestrator asks DeskHub for another' ($rq.Count -eq 1 -and $rq[0].model -eq 'claude' -and $rq[0].sessions -and $rq[0].by -eq 'o2' -and $rq[0].project -eq (Resolve-Path $env:TEMP).ProviderPath -and $bad -ne 0)
+$agyTx = '{"type":"USER_INPUT","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\nfix it\n</USER_REQUEST>"}' + "`n" + '{"type":"RUN_COMMAND","created_at":"2026-01-01T00:00:01Z","command_line":"npm test"}' + "`n" + '{"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:02Z","content":"Done."}'
+$cv = @(Read-OtherConversation $agyTx 'Antigravity')
+Check 'Antigravity chat: you, tool, reply' ($cv.Count -eq 3 -and $cv[0].who -eq 'you' -and $cv[0].text -eq 'fix it' -and $cv[1].who -eq 'tool' -and $cv[2].who -eq 'agent' -and $cv[2].text -eq 'Done.')
+$cxTx = '{"timestamp":"t0","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex"}]}}' + "`n" + '{"timestamp":"t0","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}' + "`n" + '{"timestamp":"t1","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}' + "`n" + '{"timestamp":"t2","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls\"]}"}}' + "`n" + '{"timestamp":"t3","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi there"}]}}'
+$cv = @(Read-OtherConversation $cxTx 'Codex')
+Check 'Codex chat: you, tool, reply' ($cv.Count -eq 3 -and $cv[0].text -eq 'hello' -and $cv[1].who -eq 'tool' -and $cv[1].text -match 'ls' -and $cv[2].text -eq 'Hi there')
+Check 'Codex helper daemon is not a session' (-not (Get-AgentKind 'codex.exe' 'C:\x\codex.exe' 'codex.exe app-server daemon pid-update-loop') -and (Get-AgentKind 'codex.exe' 'C:\x\codex.exe' 'codex.exe') -eq 'Codex')
+$cd = Read-CodexDetail $cxTx
+Check 'Codex card: task and reply from messages' ($cd.task -eq 'hello' -and $cd.summary -eq 'Hi there')
+$ad = Read-AgyDetail '{"type":"RUN_COMMAND","status":"WAITING","created_at":"2026-01-01T00:00:00Z","command_line":"npm test"}'
+Check 'Antigravity approval: what it wants to run' ($ad.approval -match 'npm test' -and -not $ad.busy)
+$ad = Read-AgyDetail '{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"ok"}'
+Check 'Antigravity: no approval when done' (-not $ad.approval)
+} finally { Remove-Item $env:LOCALAPPDATA -Recurse -Force -ErrorAction SilentlyContinue; $env:LOCALAPPDATA = $keep }
+# the pill's markdown: drawn from island.ps1's own functions
+Add-Type -AssemblyName PresentationFramework
+$brush = { param($h) New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($h)) }; $muted = & $brush '#99FFFFFF'
+$isl = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'island.ps1')); $ma = $isl.IndexOf('$mdText = '); Invoke-Expression $isl.Substring($ma, $isl.IndexOf('function New-ChatLine') - $ma)
+$mdv = New-Markdown "## Head`nSee [docs](https://example.com) and **b**`n- item`n| A | B |`n|---|---|`n| 1 | 2 |"
+Check 'markdown: heading, link, list, table' ($mdv.Children.Count -eq 4 -and $mdv.Children[0].FontWeight -eq 'SemiBold' -and @($mdv.Children[1].Inlines | Where-Object { $_ -is [Windows.Documents.Hyperlink] }).Count -eq 1 -and $mdv.Children[3].Child.RowDefinitions.Count -eq 2)
+$mdv = New-Markdown "open [x](file:///C:/Windows/notepad.exe)"
+Check 'markdown: local links are not clickable' (@($mdv.Children[0].Inlines | Where-Object { $_ -is [Windows.Documents.Hyperlink] }).Count -eq 0)
 if ($fail) { "$fail failed"; exit 1 } else { 'all passed' }

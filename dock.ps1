@@ -111,7 +111,7 @@ $win = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
 foreach ($n in 'StartBtn', 'ViewBtn', 'AppsL', 'AppsR', 'HalfL', 'HalfR', 'TimeT', 'DateT', 'TrayBtn', 'LangBtn', 'LangT', 'QuickBtn', 'NetT', 'VolT', 'ClockBtn') { Set-Variable $n $win.FindName($n) }
 foreach ($h in $HalfL, $HalfR) { Initialize-Bar $h 80 }
 $brush = { param($hex) [Windows.Media.BrushConverter]::new().ConvertFromString($hex) }
-$white = [Windows.Media.Brushes]::White; $dim = & $brush '#80FFFFFF'; $line = & $brush '#2EFFFFFF'
+$blue = & $brush '#0A84FF'; $white = [Windows.Media.Brushes]::White; $dim = & $brush '#80FFFFFF'; $line = & $brush '#2EFFFFFF'
 $log = Join-Path $env:TEMP 'deskhub-dock.log'
 $items = @{}; $script:pins = @(); $script:pinState = $null; $script:order = ''; $script:open = @{}
 $shell = New-Object -ComObject WScript.Shell; $storeApps = (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder')
@@ -254,6 +254,72 @@ function Show-Menu($it) {
   [IslandWin]::SetActivatable($script:hwnd, $true); [void]$win.Activate()
   $menu.IsOpen = $true
 }
+# long press on an app with several windows: the icon sinks while held, then its windows rise out of it as cards
+$holdTimer = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(380) }
+$holdTimer.Add_Tick({
+  $holdTimer.Stop(); $it = $script:holdIt; $script:holdIt = $null
+  if (-not $it -or [Windows.Input.Mouse]::LeftButton -ne 'Pressed' -or -not $it.Btn.IsMouseOver) { return }
+  $it.Btn.ReleaseMouseCapture()   # ends the press, so letting go doesn't also click
+  Set-Zoom $it 1.25; Stop-Ring $it $true; [DeskSfx]::Play('pop'); Show-Picker $it @($script:open[$it.App] | Where-Object { $_ })
+})
+$pickArm = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(40) }
+$pickArm.Add_Tick({ if ([Windows.Input.Mouse]::LeftButton -eq 'Pressed') { return }; $pickArm.Stop(); if ($script:picker) { $script:picker.StaysOpen = $false } })
+$ringLen = [Math]::PI * (42 - 2.5) / 2.5   # the circle's length, in stroke widths (how WPF measures dashes)
+function Start-Ring($it) {
+  $it.Ring.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 1 120))
+  $a = New-Object Windows.Media.Animation.DoubleAnimation($ringLen, 0, $holdTimer.Interval); [Windows.Media.Animation.Timeline]::SetDesiredFrameRate($a, $fps); $it.Ring.BeginAnimation([Windows.Shapes.Shape]::StrokeDashOffsetProperty, $a)
+  foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $it.Ring.RenderTransform.Children[1].BeginAnimation($p, $null) }
+}
+# let go early: it drains away; held long enough: it bursts outwards and fades
+function Stop-Ring($it, [bool]$burst) {
+  $it.Ring.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 $(if ($burst) { 320 } else { 160 })))
+  if ($burst) { foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $a = New-Anim 1.45 320; $a.From = 1; $it.Ring.RenderTransform.Children[1].BeginAnimation($p, $a) } }
+  else { $it.Ring.BeginAnimation([Windows.Shapes.Shape]::StrokeDashOffsetProperty, (New-Anim $ringLen 160)) }
+}
+function Close-Picker { if ($script:picker) { $script:picker.IsOpen = $false; $script:picker = $null } }
+function Show-Picker($it, $ws) {
+  Close-Picker
+  $bc = [Windows.Media.BrushConverter]::new(); $script:pickHover = $bc.ConvertFromString('#2EFFFFFF'); $muted = $bc.ConvertFromString('#99FFFFFF'); $icon = Get-AppIcon $it.App
+  $box = New-Object Windows.Controls.StackPanel
+  $head = New-Object Windows.Controls.TextBlock -Property @{ Text = "$($it.Name) · $($ws.Count) windows"; Foreground = $muted; FontSize = 11; Margin = '10,4,10,6' }; [void]$box.Children.Add($head)
+  $front = Get-Front
+  foreach ($w in $ws | Select-Object -First 12) {
+    $row = New-Object Windows.Controls.Border -Property @{ CornerRadius = 9; Padding = '10,8'; Background = [Windows.Media.Brushes]::Transparent; Cursor = 'Hand'; Tag = $w.Hwnd }
+    [Windows.Automation.AutomationProperties]::SetName($row, $w.Title)
+    $dp = New-Object Windows.Controls.DockPanel
+    $x = New-Object Windows.Controls.Button -Property @{ Content = [string][char]0xE711; FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'; FontSize = 10; Height = 22; MinWidth = 22; Width = 22; Margin = '10,0,0,0'; Opacity = 0; Tag = $w.Hwnd; ToolTip = 'Close this window'; VerticalAlignment = 'Center' }
+    [Windows.Controls.DockPanel]::SetDock($x, 'Right'); [void]$dp.Children.Add($x)
+    if ($icon) { $im = New-Object Windows.Controls.Image -Property @{ Source = $icon; Width = 18; Height = 18; Margin = '0,0,10,0'; VerticalAlignment = 'Center' }; [void]$dp.Children.Add($im) }
+    $tb = New-Object Windows.Controls.TextBlock -Property @{ Text = $w.Title; Foreground = [Windows.Media.Brushes]::White; FontSize = 12.5; TextTrimming = 'CharacterEllipsis'; VerticalAlignment = 'Center' }
+    if ($w.Hwnd -eq $front) { $tb.FontWeight = 'SemiBold' }   # the one in front
+    [void]$dp.Children.Add($tb); $row.Child = $dp
+    $row.Add_MouseEnter({ param($b) $b.Background = $script:pickHover; $b.Child.Children[0].Opacity = 1 })
+    $row.Add_MouseLeave({ param($b) $b.Background = [Windows.Media.Brushes]::Transparent; $b.Child.Children[0].Opacity = 0 })
+    $row.Add_MouseLeftButtonUp({ param($b) if (-not $b.Child.Children[0].IsMouseOver) { [DeskSfx]::Play('tick'); Close-Picker; [DockMotion]::Show($b.Tag) } })
+    $x.Add_Click({ param($s) [DeskSfx]::Play('close'); [Dock]::Close($s.Tag); $r = $s.Parent.Parent   # the row folds away; unsaved work still asks first
+      $a = New-Anim 0 220; $a.From = $r.ActualHeight; $r.BeginAnimation([Windows.FrameworkElement]::HeightProperty, $a); $r.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 0 160)) })
+    [void]$box.Children.Add($row)
+  }
+  $panel = New-Object Windows.Controls.Border -Property @{ Background = $bc.ConvertFromString('#F21C1C1E'); BorderBrush = $bc.ConvertFromString('#38FFFFFF'); BorderThickness = 1; CornerRadius = 14; Padding = 5; MinWidth = 260; MaxWidth = 380; Child = $box }
+  $panel.Effect = New-Object Windows.Media.Effects.DropShadowEffect -Property @{ BlurRadius = 24; ShadowDepth = 6; Opacity = 0.45; Direction = 270 }
+  $panel.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+  $pop = New-Object Windows.Controls.Primitives.Popup -Property @{ PlacementTarget = $it.Btn; Placement = 'Top'; AllowsTransparency = $true; StaysOpen = $true; Child = $panel
+    HorizontalOffset = ($it.Btn.ActualWidth - $panel.DesiredSize.Width) / 2; VerticalOffset = -12 }
+  # it grows out of the icon with a spring, and the cards follow from the bottom up
+  $panel.RenderTransformOrigin = '0.5,1'; $st = New-Object Windows.Media.ScaleTransform(0.5, 0.5); $panel.RenderTransform = $st; $panel.Opacity = 0
+  $panel.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim 1 140))
+  foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $st.BeginAnimation($p, (New-Anim 1 380 $spring)) }
+  $rows = @($box.Children); $n = $rows.Count
+  for ($i = 0; $i -lt $n; $i++) {
+    $r = $rows[$i]; $r.Opacity = 0; $r.RenderTransform = New-Object Windows.Media.TranslateTransform(0, 14); $at = [TimeSpan]::FromMilliseconds(50 + 32 * ($n - 1 - $i))
+    $a = New-Anim 1 220; $a.BeginTime = $at; $r.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
+    $a = New-Anim 0 420 $spring; $a.BeginTime = $at; $r.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $a)
+  }
+  # it closes on an outside click only if the dock has focus, so it may take focus while open (as the menu does)
+  $pop.Add_Closed({ [IslandWin]::SetActivatable($script:hwnd, $false) })
+  [IslandWin]::SetActivatable($script:hwnd, $true); [void]$win.Activate()
+  $script:picker = $pop; $pop.IsOpen = $true; $pickArm.Start()   # outside clicks close it only once the long press is let go
+}
 function New-DockItem($it) {
   $g = New-Object Windows.Controls.Grid -Property @{ Width = 34; Height = 46 }
   $icon = Get-AppIcon $it.App
@@ -263,11 +329,24 @@ function New-DockItem($it) {
   } else { $pic = New-Object Windows.Controls.TextBlock -Property @{ Text = [string][char]0xE737; FontFamily = 'Segoe Fluent Icons, Segoe MDL2 Assets'; FontSize = 24; HorizontalAlignment = 'Center'; VerticalAlignment = 'Center' } }
   $it.Dot = New-Object Windows.Controls.Border -Property @{ Height = 3; Width = 4; CornerRadius = 1.5; VerticalAlignment = 'Bottom'; HorizontalAlignment = 'Center'; Margin = '0,0,0,1' }
   [void]$g.Children.Add($pic); [void]$g.Children.Add($it.Dot)
+  # how many windows, when more than one: a small badge at the corner
+  $it.Count = New-Object Windows.Controls.TextBlock -Property @{ Foreground = [Windows.Media.Brushes]::White; FontSize = 9.5; FontWeight = 'Bold'; HorizontalAlignment = 'Center'; VerticalAlignment = 'Center' }
+  $it.Badge = New-Object Windows.Controls.Border -Property @{ Background = $blue; CornerRadius = 7; MinWidth = 14; Height = 14; Padding = '3,0'; HorizontalAlignment = 'Right'; VerticalAlignment = 'Top'; Margin = '0,1,-7,0'; Child = $it.Count; Visibility = 'Collapsed' }
+  $it.Badge.BorderBrush = [Windows.Media.Brushes]::Black; $it.Badge.BorderThickness = 1.5; $it.Badge.RenderTransformOrigin = '0.5,0.5'; $it.Badge.RenderTransform = New-Object Windows.Media.ScaleTransform(1, 1)
+  # fills round the icon while it is held
+  $it.Ring = New-Object Windows.Shapes.Ellipse -Property @{ Width = 42; Height = 42; Stroke = $blue; StrokeThickness = 2.5; StrokeDashCap = 'Round'; Opacity = 0; IsHitTestVisible = $false; HorizontalAlignment = 'Center'; VerticalAlignment = 'Center'; Margin = '-6,0,-6,0' }
+  $it.Ring.StrokeDashArray = New-Object Windows.Media.DoubleCollection (,[double[]]@($ringLen, $ringLen)); $it.Ring.StrokeDashOffset = $ringLen
+  $it.Ring.RenderTransformOrigin = '0.5,0.5'; $tg = New-Object Windows.Media.TransformGroup; $tg.Children.Add((New-Object Windows.Media.RotateTransform(-90))); $tg.Children.Add((New-Object Windows.Media.ScaleTransform(1, 1))); $it.Ring.RenderTransform = $tg
+  [void]$g.Children.Add($it.Ring); [void]$g.Children.Add($it.Badge)
   $it.Scale = New-Object Windows.Media.ScaleTransform(0, 0); $it.Move = New-Object Windows.Media.TranslateTransform(0, 0)   # Start-Pop brings it in
   $t = New-Object Windows.Media.TransformGroup; $t.Children.Add($it.Scale); $t.Children.Add($it.Move); $g.RenderTransform = $t; $g.RenderTransformOrigin = '0.5,1'
   $it.Btn = New-Object Windows.Controls.Button -Property @{ Content = $g; Tag = $it }
   [Windows.Automation.AutomationProperties]::SetName($it.Btn, $it.Name)
   $it.Btn.Add_Click({ Invoke-App $this.Tag })
+  $it.Btn.Add_PreviewMouseLeftButtonDown({ param($x) $holdTimer.Stop()
+    if (@($script:open[$x.Tag.App] | Where-Object { $_ }).Count -lt 2) { return }   # one window or none: a press is just a click
+    $script:holdIt = $x.Tag; $holdTimer.Start(); Set-Zoom $x.Tag 1.02; Start-Ring $x.Tag })   # sinks while held, and the ring fills
+  $it.Btn.Add_PreviewMouseLeftButtonUp({ param($x) if ($script:holdIt) { $holdTimer.Stop(); $script:holdIt = $null; Set-Zoom $x.Tag 1.25; Stop-Ring $x.Tag $false } })
   $it.Btn.Add_MouseEnter({ param($x) Set-Hover $x $true }); $it.Btn.Add_MouseLeave({ param($x) Set-Hover $x $false })
   $it.Btn.Add_MouseUp({ param($x, $e) if ($e.ChangedButton -eq 'Middle') { Start-App $x.Tag } elseif ($e.ChangedButton -eq 'Right') { Show-Menu $x.Tag; $e.Handled = $true } })
   return $it
@@ -328,6 +407,11 @@ function Update-Dock {
     $it.Dot.Background = if ($active) { $white } elseif ($ws) { $dim } else { $null }
     $len = if ($active) { 16 } elseif ($ws -and $ws.Count -gt 1) { 9 } else { 4 }   # longer: in front, or several windows
     if ($it.Len -ne $len) { $it.Len = $len; $it.Dot.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Anim $len 240)) }
+    $n = if ($ws) { $ws.Count } else { 0 }
+    if ($it.Shown -ne $n) {   # pops in, or bumps when the number changes
+      $was = [int]$it.Shown; $it.Shown = $n; $it.Count.Text = if ($n -gt 9) { '9+' } else { "$n" }; $it.Badge.Visibility = if ($n -gt 1) { 'Visible' } else { 'Collapsed' }
+      if ($n -gt 1) { foreach ($p in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $a = New-Anim 1 380 $spring; $a.From = $(if ($was -gt 1) { 1.35 } else { 0 }); $it.Badge.RenderTransform.BeginAnimation($p, $a) } }
+    }
     $tip = if (-not $ws) { $it.Name } elseif ($ws.Count -eq 1) { $ws[0].Title } else { "$($it.Name) · $($ws.Count) windows" }
     if ($it.Btn.ToolTip -ne $tip) { $it.Btn.ToolTip = $tip }
   }

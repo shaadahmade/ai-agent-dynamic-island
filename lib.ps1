@@ -3,7 +3,7 @@
 function Get-AgentKind([string]$name, [string]$path, [string]$cmd) {
   $n = $name.ToLower()
   # helper processes of an agent (daemon, terminal host, MCP server) are not sessions
-  if ($cmd -match ' daemon run|--bg-pty-host| mcp( |$)') { return $null }
+  if ($cmd -match ' daemon run| daemon pid-update-loop|--bg-pty-host| mcp( |$)') { return $null }
   # claude.exe is also the Claude desktop app; only its CLI counts as an agent
   if ($n -eq 'claude.exe' -and $path -notmatch 'AnthropicClaude|WindowsApps') { return 'Claude Code' }
   if ($n -eq 'node.exe' -and $cmd -match '@anthropic-ai[\\/]claude-code') { return 'Claude Code' }
@@ -135,6 +135,57 @@ function Get-FirstLine([string]$t, [int]$max = 160) {
 }
 function Get-Leaf([string]$p) { ("$p".Trim() -split '[\\/]')[-1] }
 
+# The end of a Claude conversation as chat lines, oldest first: @{ who = you|claude|tool; text; at }
+function Read-Conversation([string]$tail, [int]$max = 40) {
+  $out = New-Object Collections.ArrayList
+  foreach ($l in $tail -split "`n") {
+    if ($l -notmatch '^\{.*"type":"(user|assistant)"' -or $l -match '"tool_result"') { continue }   # tool output is long and not part of the chat
+    try { $j = $l | ConvertFrom-Json } catch { continue }   # the first line of a tail may be cut
+    if ($j.isMeta -or $j.isSidechain -or $j.isCompactSummary) { continue }   # the summary written when a long chat is compacted isn't something you typed
+    $c = $j.message.content; $at = "$($j.timestamp)"
+    if ($j.type -eq 'user') {
+      $t = if ($c -is [string]) { $c } else { @($c | Where-Object type -eq 'text' | ForEach-Object text) -join "`n" }
+      if ($t -and $t.Trim() -notmatch '^<') { [void]$out.Add(@{ who = 'you'; text = $t.Trim(); at = $at }) }   # <command-...> and reminders aren't typed by you
+    } else {
+      foreach ($x in @($c)) {
+        if ($x.type -eq 'text' -and "$($x.text)".Trim()) { [void]$out.Add(@{ who = 'claude'; text = $x.text.Trim(); at = $at }) }
+        elseif ($x.type -eq 'tool_use') { [void]$out.Add(@{ who = 'tool'; text = (Get-ActivityText $x.name $x.input); at = $at }) }
+      }
+    }
+  }
+  @($out | Select-Object -Last $max)
+}
+function Read-OtherConversation([string]$tail, [string]$kind, [int]$max = 40) {
+  $out = New-Object Collections.ArrayList
+  foreach ($l in $tail -split "`n") {
+    if (-not $l.StartsWith('{')) { continue }
+    try { $j = $l | ConvertFrom-Json } catch { continue }   # the first line of a tail may be cut
+    if ($kind -eq 'Codex') {
+      $p = $j.payload; $at = "$($j.timestamp)"; if (-not $p) { continue }
+      if ($j.type -eq 'response_item' -and $p.type -eq 'message' -and $p.role -in 'user', 'assistant') {   # developer messages are its instructions
+        $t = (@($p.content | ForEach-Object { $_.text }) -join "`n").Trim()
+        if ($t -and -not $t.StartsWith('<')) { [void]$out.Add(@{ who = $(if ($p.role -eq 'user') { 'you' } else { 'agent' }); text = $t; at = $at }) }   # <environment_context> and the like aren't typed by you
+      }
+      elseif ($j.type -eq 'response_item' -and $p.type -in 'function_call', 'local_shell_call', 'custom_tool_call', 'web_search_call') { $s = (Read-CodexDetail $l 1).steps; if ($s) { [void]$out.Add(@{ who = 'tool'; text = $s[0].text; at = $at }) } }
+    } else {
+      $at = "$($j.created_at)"
+      if ($j.type -eq 'USER_INPUT') { $c = "$($j.content)"; if ($c -match '(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>') { $c = $Matches[1] }; if ($c.Trim()) { [void]$out.Add(@{ who = 'you'; text = $c.Trim(); at = $at }) } }
+      elseif ($j.type -eq 'PLANNER_RESPONSE') { if ("$($j.content)".Trim()) { [void]$out.Add(@{ who = 'agent'; text = "$($j.content)".Trim(); at = $at }) } }
+      elseif ($t = Get-AgyStepText $j) { [void]$out.Add(@{ who = 'tool'; text = $t; at = $at }) }
+    }
+  }
+  @($out | Select-Object -Last $max)
+}
+# an agent's markdown answer as plain text for the island: no bold marks, code ticks, table rules or bars; bullets as dots
+function ConvertTo-PlainText([string]$md, [int]$max = 700) {
+  $t = $md -replace '\*\*|__|`', ''
+  $t = $t -replace '(?m)^[ \t]*\|?[ \t]*:?-{2,}[-:| \t]*\|?[ \t]*$', ''      # table separator rows ([ \t], not \s: \s would eat the line break)
+  $t = $t -replace '(?m)^[ \t]*[-*][ \t]+', ([string][char]0x2022 + ' ')
+  $t = $t -replace '(?m)^[ \t]*\|[ \t]*|[ \t]*\|[ \t]*$', '' -replace '[ \t]*\|[ \t]*', '  '
+  $t = ($t -replace '(\r?\n){2,}', "`n").Trim()
+  if ($t.Length -gt $max) { $t = $t.Substring(0, $max - 1) + [char]0x2026 }
+  $t
+}
 # Antigravity CLI: brain\<conversation>\.system_generated\logs\transcript.jsonl, one step per line
 # ({step_index, type, status, created_at, model, input_tokens, output_tokens, content, ...})
 function Get-AgyStepText($j) {
@@ -161,7 +212,7 @@ function Get-AgyStepText($j) {
   if ($what) { Format-Step $what }
 }
 function Read-AgyDetail([string]$text, [int]$maxSteps = 10) {
-  $r = @{ task = $null; taskAt = $null; steps = @(); model = $null; context = 0; summary = $null; activity = $null; busy = $null; cwd = $null; tokens = 0L }
+  $r = @{ task = $null; taskAt = $null; steps = @(); model = $null; context = 0; summary = $null; activity = $null; busy = $null; cwd = $null; tokens = 0L; approval = $null }
   $steps = New-Object Collections.ArrayList; $last = $null; $today = (Get-Date).Date
   foreach ($l in $text -split "`n") {
     if (-not $l.StartsWith('{')) { continue }
@@ -185,7 +236,7 @@ function Read-AgyDetail([string]$text, [int]$maxSteps = 10) {
     $active = $last.status -in 'RUNNING', 'GENERATING', 'PENDING', 'QUEUED'
     # anything but a finished reply means the model still has the turn; a turn quiet for 5 minutes was dropped
     $r.busy = $active -or ($last.status -ne 'WAITING' -and $last.type -ne 'PLANNER_RESPONSE' -and ((Get-Date) - $lastAt).TotalMinutes -lt 5)
-    if ($last.status -eq 'WAITING') { $r.summary = 'Waiting for your approval' }
+    if ($last.status -eq 'WAITING') { $r.summary = 'Waiting for your approval'; $r.approval = if ($t = Get-AgyStepText $last) { $t } else { 'Go on with the next step' } }
     if ($r.busy) { $r.activity = if ($r.steps.Count -and $last.type -ne 'USER_INPUT') { $r.steps[0].text } else { $null } }
   }
   return $r
@@ -237,6 +288,10 @@ function Read-CodexDetail([string]$text, [int]$maxSteps = 10) {
             $step = if ("$($p.input)" -match '\*\*\* (Update|Add|Delete) File: (.+)') { "Editing $(Get-Leaf $Matches[2])" } else { "Using $($p.name -replace '_', ' ')" }
           }
           'web_search_call' { $step = 'Searching the web' }
+          'message' {
+            $t = (@($p.content | ForEach-Object { $_.text }) -join ' ').Trim()
+            if ($t -and -not $t.StartsWith('<')) { if ($p.role -eq 'user') { $r.task = Get-FirstLine $t; $r.taskAt = $atS } elseif ($p.role -eq 'assistant') { $r.summary = Get-FirstLine ($t -replace '[#*`]', '') } }
+          }
         }
       }
     }
@@ -523,7 +578,7 @@ function Get-CheckProgress($ck, [datetime]$now) {
   $start = @($all | ForEach-Object { "$($_.startedAt)$($_.createdAt)" } | Where-Object { $_ } | ForEach-Object { ([datetime]$_).ToLocalTime() } | Sort-Object)
   if (-not $start.Count -or $start[-1] -lt $now.AddHours(-3)) { return }
   $done = @($all | Where-Object { $_.status -eq 'COMPLETED' -or ($_.context -and $_.state -notin 'PENDING', 'EXPECTED') }).Count
-  @{ text = "$done of $($all.Count) check$(if ($all.Count -ne 1) { 's' }) done"; at = $start[0] }
+  @{ text = "$done of $($all.Count) check$(if ($all.Count -ne 1) { 's' }) done"; at = $start[0]; done = $done; total = $all.Count }
 }
 # what needs you in GitHub's answer, most urgent first: builds that failed in the last 14 days, builds running now, reviews asked of you, and your own pull requests that are stuck or ready
 # key: the repository and commit, the same while a build runs and after it has failed
@@ -531,21 +586,71 @@ function Get-GitHubItems($d, [datetime]$now) {
   $bad = 'FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE'
   $all = @(foreach ($r in $d.viewer.repositories.nodes) {
     $c = $r.defaultBranchRef.target; $ck = $c.statusCheckRollup; $key = "$($r.nameWithOwner)@$($c.oid)"; $url = "https://github.com/$($r.nameWithOwner)/commit/$($c.oid)/checks"
-    if ($ck.state -in 'PENDING', 'EXPECTED') { $g = Get-CheckProgress $ck $now; if ($g) { [pscustomobject]@{ id = "$key@running"; key = $key; kind = 'running'; repo = $r.nameWithOwner; text = "Building on $($r.defaultBranchRef.name): $($g.text)"; at = $g.at; url = $url } }; continue }
+    if ($ck.state -in 'PENDING', 'EXPECTED') { $g = Get-CheckProgress $ck $now; if ($g) { [pscustomobject]@{ id = "$key@running"; key = $key; kind = 'running'; repo = $r.nameWithOwner; text = "Building on $($r.defaultBranchRef.name): $($g.text)"; at = $g.at; url = $url; done = $g.done; total = $g.total } }; continue }
     if ($ck.state -notin $bad) { continue }
     $f = @(Get-FailedChecks $ck $bad)
     if ($f.Count -and $f[0].at -gt $now.AddDays(-14)) { [pscustomobject]@{ id = "$key@$($f[0].at.Ticks)"; key = $key; kind = 'failed'; repo = $r.nameWithOwner; text = "Build failed on $($r.defaultBranchRef.name): $($f[0].name)"; at = $f[0].at; url = $url; run = $f[0].run; check = $f[0].name; branch = $r.defaultBranchRef.name } }
   }
-  foreach ($p in $d.asked.nodes) { if ($p.number) { [pscustomobject]@{ id = $p.url; kind = 'review'; repo = $p.repository.nameWithOwner; text = "$($p.author.login) wants your review: $($p.title)"; at = ([datetime]$p.createdAt).ToLocalTime(); url = $p.url } } }
+  foreach ($p in $d.asked.nodes) { if ($p.number) { [pscustomobject]@{ id = $p.url; kind = 'review'; repo = $p.repository.nameWithOwner; text = "$($p.author.login) wants your review: $($p.title)"; at = ([datetime]$p.createdAt).ToLocalTime(); url = $p.url; pr = $p.number } } }
   foreach ($p in $d.mine.nodes) {
     if (-not $p.number -or $p.isDraft) { continue }
     $c = $p.commits.nodes[0].commit; $ck = $c.statusCheckRollup; $state = $ck.state; $key = "$($p.repository.nameWithOwner)@$($c.oid)"
-    if ($state -in 'PENDING', 'EXPECTED' -and ($g = Get-CheckProgress $ck $now)) { [pscustomobject]@{ id = "$($p.url)@running@$($c.oid)"; key = $key; kind = 'running'; repo = $p.repository.nameWithOwner; text = "Checks on #$($p.number): $($g.text)"; at = $g.at; url = $p.url }; continue }
+    if ($p.mergeable -eq 'CONFLICTING') { [pscustomobject]@{ id = "$($p.url)@conflict@$($c.oid)"; key = $key; kind = 'conflict'; repo = $p.repository.nameWithOwner; text = "Has conflicts: #$($p.number) $($p.title)"; at = ([datetime]$p.updatedAt).ToLocalTime(); url = $p.url; branch = $p.headRefName; pr = $p.number }; continue }
+    if ($state -in 'PENDING', 'EXPECTED' -and ($g = Get-CheckProgress $ck $now)) { [pscustomobject]@{ id = "$($p.url)@running@$($c.oid)"; key = $key; kind = 'running'; repo = $p.repository.nameWithOwner; text = "Checks on #$($p.number): $($g.text)"; at = $g.at; url = $p.url; done = $g.done; total = $g.total }; continue }
     $kind, $why = if ($state -in $bad) { 'failed', 'Checks failed' } elseif ($p.reviewDecision -eq 'CHANGES_REQUESTED') { 'changes', 'Changes requested' } elseif ($p.mergeable -eq 'MERGEABLE' -and ($p.reviewDecision -eq 'APPROVED' -or (-not $p.reviewDecision -and $state -eq 'SUCCESS'))) { 'ready', 'Ready to merge' } else { continue }
     $f = @(Get-FailedChecks $ck $bad)
     [pscustomobject]@{ id = "$($p.url)@$kind@$($c.oid)"; key = $key; kind = $kind; repo = $p.repository.nameWithOwner; text = "${why}: #$($p.number) $($p.title)"; at = ([datetime]$p.updatedAt).ToLocalTime(); url = $p.url; run = $f[0].run; check = $f[0].name; branch = $p.headRefName; pr = $p.number }
   })
-  foreach ($k in 'failed', 'running', 'review', 'changes', 'ready') { $all | Where-Object kind -eq $k }
+  # issues assigned to you, and anything that mentioned you this week, once each
+  $seen = @{}; foreach ($x in $all) { $seen["$($x.url)"] = $true }
+  $all += @(foreach ($p in @($d.assigned.nodes) + @($d.mentioned.nodes)) {
+    if (-not $p.number -or $seen["$($p.url)"]) { continue }; $seen["$($p.url)"] = $true
+    $at = ([datetime]$p.updatedAt).ToLocalTime(); $mine = @($d.assigned.nodes) -contains $p
+    if (-not $mine -and $at -lt $now.AddDays(-7)) { continue }
+    [pscustomobject]@{ id = "$($p.url)@$(if ($mine) { 'assigned' } else { 'mention' })"; kind = $(if ($mine) { 'assigned' } else { 'mention' }); repo = $p.repository.nameWithOwner; text = "$(if ($mine) { 'Assigned to you' } else { 'Mentioned you' }): #$($p.number) $($p.title)"; at = $at; url = $p.url }
+  })
+  foreach ($k in 'failed', 'conflict', 'running', 'review', 'changes', 'assigned', 'mention', 'ready') { $all | Where-Object kind -eq $k }
+}
+# your most recently pushed repositories, with how their main branch's checks went
+function Get-GitHubRepos($d) {
+  foreach ($r in $d.viewer.repositories.nodes) {
+    if (-not $r.pushedAt) { continue }
+    $s = "$($r.defaultBranchRef.target.statusCheckRollup.state)"
+    $state = if ($s -in 'FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE') { 'failed' } elseif ($s -in 'PENDING', 'EXPECTED') { 'running' } elseif ($s -eq 'SUCCESS') { 'passing' } else { '' }
+    $bits = @(if ($r.isPrivate) { 'private' }; if ($r.defaultBranchRef.name) { $r.defaultBranchRef.name }; if ($state) { $state }
+      if ($r.stargazerCount) { "$([char]0x2605) $($r.stargazerCount)" }; if ($r.forkCount) { "$($r.forkCount) fork$(if ($r.forkCount -gt 1) { 's' })" }
+      if ($r.issues.totalCount) { "$($r.issues.totalCount) issue$(if ($r.issues.totalCount -gt 1) { 's' })" }; if ($r.pullRequests.totalCount) { "$($r.pullRequests.totalCount) open PR$(if ($r.pullRequests.totalCount -gt 1) { 's' })" })
+    $c = $r.defaultBranchRef.target; $who = if ($c.author.user.login) { $c.author.user.login } else { $c.author.name }
+    [pscustomobject]@{ name = $r.nameWithOwner.Split('/')[-1]; full = $r.nameWithOwner; private = [bool]$r.isPrivate; url = $r.url; at = ([datetime]$r.pushedAt).ToLocalTime(); state = $state; stars = [int]$r.stargazerCount; forks = [int]$r.forkCount; issues = [int]$r.issues.totalCount; prs = [int]$r.pullRequests.totalCount; line = $bits -join ' · '
+      commit = $(if ($c.messageHeadline) { "$(if ($who) { "${who}: " })$($c.messageHeadline)" }) }
+  }
+}
+# contributions today and the run of days with any, from GitHub's contribution calendar ("yyyy-MM-dd" dates);
+# a day without any yet today doesn't break the run
+function Get-Streak($days, [datetime]$today) {
+  $n = @{}; foreach ($d in $days) { $n["$($d.date)"] = [int]$d.contributionCount }
+  $t = $n[$today.ToString('yyyy-MM-dd')]; $day = if ($t) { $today } else { $today.AddDays(-1) }; $run = 0
+  while ($n[$day.ToString('yyyy-MM-dd')] -gt 0) { $run++; $day = $day.AddDays(-1) }
+  @{ today = [int]$t; streak = $run }
+}
+# unread GitHub notifications, with a page you can open in the browser
+function Get-InboxItems($notes) {
+  foreach ($x in $notes) {
+    if (-not $x.id) { continue }
+    $repo = $x.repository.full_name; $u = "$($x.subject.url)"
+    $url = if ($u -match '^https://api\.github\.com/repos/([\w.-]+/[\w.-]+)/(pulls|issues)/(\d+)$') { "https://github.com/$($Matches[1])/$(if ($Matches[2] -eq 'pulls') { 'pull' } else { 'issues' })/$($Matches[3])" } elseif ($repo -match '^[\w.-]+/[\w.-]+$') { "https://github.com/$repo" }
+    [pscustomobject]@{ repo = $repo; private = [bool]$x.repository.private; title = $x.subject.title; why = ("$($x.reason)" -replace '_', ' '); url = $url; at = ([datetime]$x.updated_at).ToLocalTime() }
+  }
+}
+# what grew on your repositories since the last look: stars, forks, new issues
+function Get-RepoNews($old, $new) {
+  $was = @{}; foreach ($r in $old) { $was[$r.name] = $r }
+  foreach ($r in $new) {
+    $o = $was[$r.name]; if (-not $o) { continue }   # new to the list: nothing to compare with
+    if ($r.stars -gt $o.stars) { "$([char]0x2605) $(if ($r.stars - $o.stars -gt 1) { "$($r.stars - $o.stars) new stars" } else { 'New star' }) on $($r.name)" }
+    if ($r.forks -gt $o.forks) { "New fork of $($r.name)" }
+    if ($r.issues -gt $o.issues) { "New issue on $($r.name)" }
+  }
 }
 # why a build failed, from the end of "gh run view --log-failed": the last line that says error or fail, and the one after it
 function Get-FailReason([string]$log) {

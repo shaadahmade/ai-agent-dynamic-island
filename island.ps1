@@ -111,7 +111,7 @@ $api = 'http://localhost:47821/api'
 
 function Set-Fade($el, [double]$to) { $el.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Anim $to 160)) }
 function Format-Span([TimeSpan]$s) {
-  if ($s.TotalHours -ge 1) { '{0}h {1}m' -f [int][Math]::Floor($s.TotalHours), $s.Minutes } elseif ($s.TotalMinutes -ge 1) { '{0}m' -f [int][Math]::Floor($s.TotalMinutes) } else { '{0}s' -f [int]$s.TotalSeconds }
+  if ($s.TotalDays -ge 2) { '{0}d' -f [int][Math]::Floor($s.TotalDays) } elseif ($s.TotalHours -ge 1) { '{0}h {1}m' -f [int][Math]::Floor($s.TotalHours), $s.Minutes } elseif ($s.TotalMinutes -ge 1) { '{0}m' -f [int][Math]::Floor($s.TotalMinutes) } else { '{0}s' -f [int]$s.TotalSeconds }
 }
 function Format-Tokens([double]$n) { if ($n -ge 1e6) { '{0:0.0}M' -f ($n / 1e6) } elseif ($n -ge 1e3) { '{0:0}k' -f ($n / 1e3) } else { "$n" } }
 function Format-Clock([double]$sec) { '{0}:{1:00}' -f [int][Math]::Floor($sec / 60), [int]([Math]::Floor($sec) % 60) }
@@ -169,12 +169,13 @@ function New-Pill([string]$key, [double]$detailWidth, [double]$titleMax) {
           hover = $false; force = $false; lastSize = ''; shown = -1; bubble = $false; mode = ''; leaving = $false }
   $b.Tag = $p; $c.Tag = $p
   # a bubble becomes the main pill when clicked (tunnelling, so the agent pill's own click doesn't also fire)
-  $b.Add_PreviewMouseLeftButtonDown({ param($x) Set-Press $x 0.95 })   # first, so it runs even when the next handler marks the click handled
+  # first, so it runs even when the next handler marks the click handled; never inside an open panel, where shrinking
+  # would slide the button out from under the mouse before the release and the click would be lost
+  $b.Add_PreviewMouseLeftButtonDown({ param($x) if (-not $x.Tag.Detail.IsMouseOver) { Set-Press $x 0.95 } })
   $b.Add_PreviewMouseLeftButtonUp({ param($x) Set-Press $x 1 })
   $b.Add_PreviewMouseLeftButtonDown({ param($x, $e) if ($x.Tag.bubble) { $script:mainKey = $x.Tag.Key; $e.Handled = $true; Update-Island } })
   $b.Add_MouseEnter({ param($x) $x.Tag.hover = $true; $x.Background = $pillHover; Update-Island })
   $b.Add_MouseLeave({ param($x) $x.Tag.hover = $false; $x.Background = $pillBg; Set-Press $x 1; Update-Island })
-  $b.Add_MouseRightButtonUp({ $win.Close() })   # right-click closes the island
   return $p
 }
 # pressed pills shrink a touch and spring back
@@ -243,7 +244,7 @@ function Show-Detail($d, [bool]$on) {
   $d.CacheMode = New-Object Windows.Media.BitmapCache $dpi
   $o = New-Anim $(if ($on) { 1 } else { 0 }) $(if ($on) { 240 } else { 110 })
   $o.Add_Completed({ $d.CacheMode = $null }.GetNewClosure())   # sharp again once still
-  if ($on) { $o.BeginTime = [TimeSpan]::FromMilliseconds(70) }
+  if ($on) { $o.BeginTime = [TimeSpan]::FromMilliseconds(70); [DeskSfx]::Play('pop') }
   $d.BeginAnimation([Windows.UIElement]::OpacityProperty, $o)
   foreach ($prop in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) {
     $d.RenderTransform.BeginAnimation($prop, $(if ($on) { New-Anim 1 420 $spring } else { New-Anim 0.94 200 }))
@@ -379,7 +380,13 @@ function New-InfoPill([string]$key) {
 $privP = New-InfoPill 'privacy'; $meetP = New-InfoPill 'meet'; $dlP = New-InfoPill 'dl'
 $buildP = New-InfoPill 'build'; $netP = New-InfoPill 'net'; $btP = New-InfoPill 'bt'
 $meetP.Btn.Content = 'Join'
+# Dismiss: it stops taking over the island for this meeting (joining does the same); the small pill stays
+[void]$meetP.Detail.Children.Remove($meetP.Btn); $meetRow = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }
+$meetP.Close = New-Object Windows.Controls.Button -Property @{ Content = 'Dismiss'; Margin = '8,10,0,0'; Background = (& $brush '#3A3A3C') }
+[void]$meetRow.Children.Add($meetP.Btn); [void]$meetRow.Children.Add($meetP.Close); [void]$meetP.Detail.Children.Add($meetRow)
+$meetP.Close.Add_Click({ $script:meetGone = "$($script:state.meeting.title)|$($script:state.meeting.start)"; Update-Island })
 $meetP.Btn.Add_Click({
+  $script:meetGone = "$($script:state.meeting.title)|$($script:state.meeting.start)"
   $u = "$($script:state.meeting.join)"
   # only a video-call link from your own calendar
   if ($u -match '^https://(meet\.google\.com|[\w.-]*zoom\.us|teams\.microsoft\.com|teams\.live\.com)/') { Start-Process $u }
@@ -440,6 +447,7 @@ $hub.Compact.Add_MouseLeftButtonDown({
 $script:shownKeys = @(); $script:mainShown = 'hub'
 $win.Add_PreviewMouseWheel({ param($x, $e)
   if ($script:findOpen) { return }
+  if ($e.GetPosition($RowL).Y -gt 44) { return }   # below the pills' row is an open panel: the wheel scrolls it instead
   $keys = $script:shownKeys; $i = [array]::IndexOf($keys, $script:mainShown)
   $i = [Math]::Max(0, [Math]::Min($keys.Count - 1, $i + $(if ($e.Delta -lt 0) { 1 } else { -1 })))
   if ($keys.Count) { $script:mainKey = $keys[$i]; $script:promoteUntil = [datetime]::MinValue; Update-Island }
@@ -467,7 +475,7 @@ function Update-Extras($s, $now) {
   if ($mt) {
     $mins = [int][Math]::Ceiling(([datetime]$mt.start - $now).TotalMinutes)
     $when = if ($mins -gt 0) { "in $($mins)m" } else { 'now' }
-    $out.meetSoon = $mins -le 2 -and $mins -ge -5
+    $out.meetSoon = $mins -le 2 -and $mins -ge -5 -and $script:meetGone -ne "$($mt.title)|$($mt.start)"   # not once you dismissed or joined it
     $meetP.Dot.Fill = if ($out.meetSoon) { $green } else { $blue }; $meetP.Title.Text = $mt.title; $meetP.Right.Text = $when
     Set-Mini $meetP -glyph (G 0xE787) -color $(if ($out.meetSoon) { $green } else { $blue }) -text $(if ($mins -gt 0) { "$($mins)m" } else { 'now' })
     $meetP.Head.Text = $mt.title; $meetP.Body.Text = "Starts $(([datetime]$mt.start).ToString('h:mm tt')) · $when"
@@ -683,7 +691,7 @@ function New-AgentPill($id) {
   $btns = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal'; Margin = '0,10,0,0' }
   $p.ShowB = New-Object Windows.Controls.Button -Property @{ Content = 'Show window'; Tag = $p; Padding = '11,5'; FontSize = 12 }
   $p.ReplyB = New-Object Windows.Controls.Button -Property @{ Content = 'Reply'; Tag = $p; Padding = '11,5'; FontSize = 12; Margin = '8,0,0,0'; Background = $blue }
-  $p.ShowB.Add_Click({ param($x) [void][DeskNative]::Focus([long]$x.Tag.Agent.hwnd) })
+  $p.ShowB.Add_Click({ param($x) Show-AgentWindow $x.Tag.Agent })
   $p.ReplyB.Add_Click({ param($x) Open-Reply $x.Tag })
   $p.StopB = New-Object Windows.Controls.Button -Property @{ Content = 'Stop'; Tag = $p; Padding = '11,5'; FontSize = 12; Margin = '8,0,0,0' }
   $p.StopB.Add_Click({ param($x) Stop-Agent $x.Tag.Agent })
@@ -699,8 +707,7 @@ function New-AgentPill($id) {
   foreach ($e in $p.NameT, $p.SubT, $p.TaskL, $p.TaskT, $p.ActL, $p.ActT, $p.StepL, $p.Steps, $p.StatT, $p.CtxBar, $btns, $p.ReplyPanel) { [void]$p.Detail.Children.Add($e) }
   $p.Compact.Cursor = 'Hand'
   $p.Compact.Add_MouseLeftButtonDown({ param($x)
-    $a = $x.Tag.Agent
-    if ($a.hwnd) { [void][DeskNative]::Focus([long]$a.hwnd) } else { Show-Notice 'This session runs in the background' 'no window' $grey 3 }
+    Show-AgentWindow $x.Tag.Agent
   })
   return $p
 }
@@ -777,37 +784,403 @@ function Update-AgentPill($p, $a, $now) {  $p.Agent = $a
   }
 }
 
+# --- chat: open a session's card to read the conversation and type to it, as in its terminal ---
+$script:chats = @{}; $script:chatOpen = @{}; $script:chatFocus = $null
+$script:slimBar = [Windows.Markup.XamlReader]::Parse(@'
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ScrollBar">
+  <Setter Property="Width" Value="6"/><Setter Property="MinWidth" Value="6"/><Setter Property="Margin" Value="4,0,0,0"/>
+  <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="ScrollBar">
+      <Track Name="PART_Track" IsDirectionReversed="True">
+        <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#66FFFFFF" CornerRadius="3"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+      </Track>
+    </ControlTemplate>
+  </Setter.Value></Setter>
+</Style>
+'@)
+# runs in a short helper process: typing into another console means leaving this one, which DeskHub itself can't do
+$sendWork = {
+  param($x)
+  $psi = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', '-NoProfile -NonInteractive -Command "[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($env:DH_DLL)); if ([DeskConsole]::Send([int]$env:DH_PID, $env:DH_TEXT, [int]$env:DH_VK)) { exit 0 }; exit 1"'
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $psi.EnvironmentVariables['DH_DLL'] = $x.dll; $psi.EnvironmentVariables['DH_PID'] = "$($x.pid)"; $psi.EnvironmentVariables['DH_TEXT'] = $x.text; $psi.EnvironmentVariables['DH_VK'] = "$($x.vk)"
+  $pr = [Diagnostics.Process]::Start($psi); [void]$pr.WaitForExit(10000); $pr.ExitCode -eq 0
+}
+# Show window: brings up its terminal and, when the window holds several tabs, picks the session's own tab (the tab's name is its console's title)
+$tabCmd = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((@(
+  '[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($env:DH_DLL))'
+  '$t = [DeskConsole]::Title([int]$env:DH_PID); if (-not $t) { exit 1 }'
+  'Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes'
+  '$root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$env:DH_HWND)'
+  '$tabs = @($root.FindAll(''Descendants'', (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem))) | Where-Object { $_.Current.Name })'
+  '$hit = @(@($tabs | Where-Object { $_.Current.Name -eq $t }) + @($tabs | Where-Object { $_.Current.Name.Contains($t) -or $t.Contains($_.Current.Name) }))[0]'
+  'if (-not $hit) { exit 1 }'
+  '$hit.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()'
+) -join "`n")))
+$tabWork = {
+  param($x)
+  $psi = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', "-NoProfile -NonInteractive -EncodedCommand $($x.cmd)"
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $psi.EnvironmentVariables['DH_DLL'] = $x.dll; $psi.EnvironmentVariables['DH_PID'] = "$($x.pid)"; $psi.EnvironmentVariables['DH_HWND'] = "$($x.hwnd)"
+  $pr = [Diagnostics.Process]::Start($psi); [void]$pr.WaitForExit(8000)
+}
+function Show-AgentWindow($a) {
+  if (-not $a.hwnd) { Show-Notice 'No window: this session runs in the background' 'no window' $grey 3; return }
+  # the tab first, then the window, so it comes up already showing this session
+  Start-Back $tabWork @{ cmd = $tabCmd; dll = (Join-Path $PSScriptRoot 'bin\native.dll'); pid = $a.id; hwnd = $a.hwnd } { param($out, $x) [void][DeskNative]::Focus([long]$x.hwnd) }
+}
+function Send-Console($a, [string]$text, [int]$vk) {
+  Start-Back $sendWork @{ dll = (Join-Path $PSScriptRoot 'bin\native.dll'); pid = $a.id; text = $text; vk = $vk; a = $a } {
+    param($out, $x) if ("$($out[0])" -ne 'True') { if ($x.vk -eq 13) { Send-Reply $x.text $x.a } else { Stop-Agent $x.a } } }   # no console to reach: the old way, through its window
+}
+# a reply's markdown drawn for the chat: bold, code, links, headings, lists, code blocks and tables
+$mdText = & $brush '#E6FFFFFF'; $mdLink = & $brush '#64D2FF'; $mdMono = 'Cascadia Mono, Consolas'
+function Add-MdInlines($tb, [string]$s) {
+  foreach ($part in [regex]::Split($s, '(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\))')) {
+    if (-not $part) { continue }
+    if ($part -match '^\*\*(.+)\*\*$') { $r = New-Object Windows.Documents.Run($Matches[1]); $r.FontWeight = 'SemiBold'; $tb.Inlines.Add($r) }
+    elseif ($part -match '^`(.+)`$') { $r = New-Object Windows.Documents.Run($Matches[1]); $r.FontFamily = $mdMono; $r.Background = & $brush '#3A3A3C'; $tb.Inlines.Add($r) }
+    elseif ($part -match '^\[(.+)\]\(([^)\s]+)\)$') {
+      $r = New-Object Windows.Documents.Run($Matches[1]); $u = $Matches[2]
+      if ($u -match '^https?://') { $h = New-Object Windows.Documents.Hyperlink($r); $h.Foreground = $mdLink; $h.TextDecorations = $null; $h.Tag = $u; $h.ToolTip = $u; $h.Cursor = 'Hand'; $h.Add_Click({ param($x) Start-Process $x.Tag }); $tb.Inlines.Add($h) }
+      else { $r.Foreground = $mdLink; $tb.Inlines.Add($r) }   # local paths are shown, not opened: an agent's reply shouldn't launch files
+    }
+    else { $tb.Inlines.Add((New-Object Windows.Documents.Run($part))) }
+  }
+}
+function New-MdText([string]$s, [double]$size = 12.5, [bool]$bold = $false) {
+  $tb = New-Object Windows.Controls.TextBlock -Property @{ TextWrapping = 'Wrap'; FontSize = $size; Foreground = $mdText; Margin = '0,1,0,1' }
+  if ($bold) { $tb.FontWeight = 'SemiBold' }; Add-MdInlines $tb $s; return $tb
+}
+function New-Markdown([string]$md) {
+  $sp = New-Object Windows.Controls.StackPanel; $lines = $md -split "\r?\n"; $i = 0
+  while ($i -lt $lines.Count) {
+    $ln = $lines[$i]
+    if ($ln -match '^\s*```') {   # code block
+      $code = New-Object Collections.ArrayList; $i++
+      while ($i -lt $lines.Count -and $lines[$i] -notmatch '^\s*```') { [void]$code.Add($lines[$i]); $i++ }; $i++
+      $b = New-Object Windows.Controls.Border -Property @{ Background = (& $brush '#141416'); CornerRadius = 8; Padding = '8,6'; Margin = '0,4,0,4' }
+      $b.Child = New-Object Windows.Controls.TextBlock -Property @{ Text = ($code -join "`n"); FontFamily = $mdMono; FontSize = 11.5; Foreground = $mdText; TextWrapping = 'Wrap' }
+      [void]$sp.Children.Add($b); continue
+    }
+    if ($ln -match '^\s*\|') {   # table: header row bold, the |---| row skipped
+      $rows = New-Object Collections.ArrayList
+      while ($i -lt $lines.Count -and $lines[$i] -match '^\s*\|') { if ($lines[$i] -notmatch '^\s*\|?[\s:|-]+\|?\s*$') { [void]$rows.Add(@($lines[$i].Trim().Trim('|') -split '\|' | ForEach-Object { $_.Trim() })) }; $i++ }
+      $g = New-Object Windows.Controls.Grid -Property @{ Margin = '0,4,0,4' }; $n = ($rows | ForEach-Object { $_.Count } | Measure-Object -Maximum).Maximum
+      for ($c = 0; $c -lt $n; $c++) { [void]$g.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition)) }
+      for ($r = 0; $r -lt $rows.Count; $r++) {
+        [void]$g.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition -Property @{ Height = 'Auto' }))
+        for ($c = 0; $c -lt $n; $c++) {
+          $cell = New-Object Windows.Controls.Border -Property @{ Padding = '6,3'; Background = (& $brush $(if ($r -eq 0) { '#3A3A3C' } elseif ($r % 2) { '#00000000' } else { '#14FFFFFF' })) }
+          $cell.Child = New-MdText $(if ($c -lt $rows[$r].Count) { $rows[$r][$c] } else { '' }) 11.5 ($r -eq 0)
+          [Windows.Controls.Grid]::SetRow($cell, $r); [Windows.Controls.Grid]::SetColumn($cell, $c); [void]$g.Children.Add($cell)
+        }
+      }
+      $tw = New-Object Windows.Controls.Border -Property @{ CornerRadius = 6; ClipToBounds = $true; Child = $g }
+      [void]$sp.Children.Add($tw); continue
+    }
+    if ($ln.Trim()) {
+      if ($ln -match '^\s*#{1,6}\s+(.*)') { $t = New-MdText $Matches[1] 13.5 $true; $t.Margin = '0,6,0,2'; [void]$sp.Children.Add($t) }
+      elseif ($ln -match '^(\s*)([-*+]|\d+[.)])\s+(.*)') {   # list item, nested by its indent
+        $row = New-Object Windows.Controls.DockPanel -Property @{ Margin = "$([Math]::Min(3, [int]($Matches[1].Length / 2)) * 14),1,0,1" }
+        $m = New-Object Windows.Controls.TextBlock -Property @{ Text = $(if ($Matches[2] -match '\d') { $Matches[2] } else { [string][char]0x2022 }); Foreground = $muted; FontSize = 12.5; MinWidth = 14; Margin = '0,1,4,0' }
+        [void]$row.Children.Add($m); [void]$row.Children.Add((New-MdText $Matches[3])); [void]$sp.Children.Add($row)
+      }
+      else { [void]$sp.Children.Add((New-MdText $ln)) }
+    }
+    $i++
+  }
+  return $sp
+}
+function New-ChatLine($l) {
+  # whole messages: the chat has a fixed height and scrolls, so length can't stretch the pill; markdown marks and blank lines go
+  $t = ("$($l.text)" -replace '\[([^\]]+)\]\([^)\s]+\)', '$1' -replace '\*\*|`|(?m)^#+\s*', '' -replace '(?m)^(\s*)[-*]\s+', ('$1' + [char]0x2022 + ' ') -replace '(\r?\n\s*){2,}', "`n").Trim()   # links show their text; list dashes become dots
+  if ($t.Length -gt 6000) { $t = $t.Substring(0, 5999).TrimEnd() + '…' }   # shortcut: very long replies are cut so drawing stays fast, Show window has all of it
+  if ($l.who -eq 'you') {
+    $b = New-Object Windows.Controls.Border -Property @{ Background = $blue; CornerRadius = 12; Padding = '10,6'; Margin = '48,5,0,5'; HorizontalAlignment = 'Right' }
+    $tb = New-Text $t 12.5 $white $false; $tb.TextWrapping = 'Wrap'; $b.Child = $tb; return $b
+  }
+  if ($l.who -eq 'tool') {
+    $row = New-Object Windows.Controls.DockPanel -Property @{ Margin = '0,1,0,1' }
+    $g = New-Text $(if ($x = Get-ActivityGlyph $t) { $x } else { [string][char]0xE7C3 }) 10.5 $muted $false; $g.FontFamily = $iconFont; $g.Width = 18
+    [void]$row.Children.Add($g); [void]$row.Children.Add((New-Text $t 11.5 $muted $false)); return $row
+  }
+  $raw = "$($l.text)".Trim(); if ($raw.Length -gt 6000) { $raw = $raw.Substring(0, 5999) + '…' }
+  $wide = $raw -match '(?m)^\s*\|'   # a table gets the full width
+  $b = New-Object Windows.Controls.Border -Property @{ Background = (& $brush '#2C2C2E'); CornerRadius = 12; Padding = '10,6'; Margin = $(if ($wide) { '0,5,0,5' } else { '0,5,48,5' }); HorizontalAlignment = $(if ($wide) { 'Stretch' } else { 'Left' }) }
+  $b.Child = New-Markdown $raw; return $b
+}
+function Get-Chat($a) {
+  $id = [string]$a.id; $c = $script:chats[$id]
+  if ($c) { $c.a = $a; return $c }
+  $c = @{ a = $a; raw = ''; next = [datetime]::MinValue; busy = $false }
+  $c.ui = New-Object Windows.Controls.StackPanel -Property @{ Margin = '0,10,0,0'; Cursor = 'Arrow' }
+  $c.list = New-Object Windows.Controls.StackPanel
+  $c.sv = New-Object Windows.Controls.ScrollViewer -Property @{ MaxHeight = 300; VerticalScrollBarVisibility = 'Auto'; Content = $c.list }   # as tall as the chat, then it scrolls
+  $c.sv.Resources.Add([Windows.Controls.Primitives.ScrollBar], $script:slimBar)   # thin and grey, not the wide white Windows bar
+  $c.live = New-Text '' 11.5 $amber $false; $c.live.Margin = '0,6,0,0'
+  $grid = New-Object Windows.Controls.Grid -Property @{ Margin = '0,8,0,0' }
+  $c.box = New-Object Windows.Controls.TextBox -Property @{ Background = $clear; Foreground = $white; CaretBrush = $white; BorderThickness = 0; Padding = '10,8'; FontSize = 13; AcceptsReturn = $true; TextWrapping = 'Wrap'; MaxHeight = 120; VerticalScrollBarVisibility = 'Auto'; Tag = $id }
+  $c.hint = New-Text "Message $($a.kind)…" 13 $muted $false; $c.hint.Margin = '12,8,0,0'; $c.hint.IsHitTestVisible = $false
+  [void]$grid.Children.Add($c.box); [void]$grid.Children.Add($c.hint)
+  $boxB = New-Object Windows.Controls.Border -Property @{ Background = (& $brush '#2C2C2E'); CornerRadius = 12; Margin = '0,8,0,0'; Child = $grid }; $grid.Margin = '0'
+  $c.box.Add_TextChanged({ param($x) $script:chats[$x.Tag].hint.Visibility = if ($x.Text) { 'Collapsed' } else { 'Visible' } })
+  # a text box needs keyboard focus, which the island only takes while you type here
+  $c.box.Add_PreviewMouseLeftButtonDown({ param($x) [IslandWin]::SetActivatable($script:hwndIsland, $true); [void]$win.Activate() })
+  $c.box.Add_GotKeyboardFocus({ param($x) $script:chatFocus = $x.Tag })
+  $c.box.Add_LostKeyboardFocus({ param($x) if ($script:chatFocus -eq $x.Tag) { $script:chatFocus = $null; [IslandWin]::SetActivatable($script:hwndIsland, $false) } })
+  $c.box.Add_PreviewKeyDown({ param($x, $e)
+    if ($e.Key -eq 'Return' -and -not ([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Shift)) { $e.Handled = $true; Send-Chat $script:chats[$x.Tag] $x.Text }
+    elseif ($e.Key -eq 'Escape') { $e.Handled = $true; [Windows.Input.Keyboard]::ClearFocus(); Update-Island }
+  })
+  $btns = New-Object Windows.Controls.DockPanel -Property @{ Margin = '0,8,0,0' }
+  $c.winB = New-Object Windows.Controls.Button -Property @{ Content = 'Show window'; Tag = $id; Padding = '10,4'; FontSize = 12 }
+  $c.winB.Add_Click({ param($x) Show-AgentWindow $script:chats[$x.Tag].a })
+  $c.stopB = New-Object Windows.Controls.Button -Property @{ Content = 'Stop'; Tag = $id; Padding = '10,4'; FontSize = 12; Margin = '8,0,0,0' }
+  $c.stopB.Add_Click({ param($x) [DeskSfx]::Play('close'); Send-Console $script:chats[$x.Tag].a '' 27 })   # Esc, what interrupts it in the terminal
+  $keys = New-Text 'Enter to send · Esc to leave' 11 $muted $false; $keys.VerticalAlignment = 'Center'; $keys.HorizontalAlignment = 'Right'
+  [void]$btns.Children.Add($c.winB); [void]$btns.Children.Add($c.stopB); [void]$btns.Children.Add($keys)
+  foreach ($e in $c.sv, $c.live, $boxB, $btns) { [void]$c.ui.Children.Add($e) }
+  $script:chats[$id] = $c; return $c
+}
+function Send-Chat($c, [string]$text) {
+  $text = ($text -replace '\s*[\r\n]+\s*', ' ').Trim()   # one line: Enter in its terminal would send it early
+  if (-not $text) { return }
+  $c.box.Text = ''; [DeskSfx]::Play('tick')
+  [void]$c.list.Children.Add((New-ChatLine @{ who = 'you'; text = $text })); $c.sv.ScrollToEnd()   # shows at once; the transcript catches up
+  $c.next = (Get-Date).AddSeconds(1.5)
+  Send-Console $c.a $text 13
+}
+function Update-Chat($c, $now) {
+  $a = $c.a; $working = $a.status -eq 'working'
+  # always one line and the Stop button keeps its space, so nothing below moves when Claude starts or stops
+  $waiting = $a.waiting -and -not $working
+  $c.live.Text = if ($working) { if ($a.activity) { $a.activity } else { 'Thinking…' } } elseif ($waiting) { 'Waiting for your reply' } else { 'Ready' }
+  $c.live.Foreground = if ($working) { $amber } elseif ($waiting) { $blue } else { $muted }
+  $c.stopB.Visibility = if ($working) { 'Visible' } else { 'Hidden' }
+  $c.winB.Visibility = if ($a.hwnd) { 'Visible' } else { 'Collapsed' }   # a background session has no window to show
+  $c.live.Visibility = if ($working -or $waiting) { 'Visible' } else { 'Hidden' }   # "Ready" is in the badge already; Hidden still keeps the line's space
+  if ($c.busy -or $now -lt $c.next) { return }
+  $c.busy = $true; $c.next = $now.AddSeconds($(if ($working) { 1.5 } else { 4 }))
+  Start-Back { param($u) try { $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.UploadString($u, 'POST', '') } catch { '' } } "$api/convo?id=$($a.id)" {
+    param($out, $u)
+    $c = $script:chats[[regex]::Match($u, 'id=(\d+)').Groups[1].Value]; if (-not $c) { return }
+    $c.busy = $false; $json = "$($out[0])"
+    if (-not $json -or $json -eq $c.raw) { return }
+    $c.raw = $json; $r = $json | ConvertFrom-Json
+    $atEnd = $c.sv.VerticalOffset -ge $c.sv.ScrollableHeight - 4
+    $c.list.Children.Clear()
+    if (-not $r.ok) {   # no transcript found: its recent steps
+      foreach ($st in @($c.a.steps | Where-Object { $_ } | Select-Object -First 8)) { [void]$c.list.Children.Insert(0, (New-ChatLine @{ who = 'tool'; text = $st.text })) }
+    } else {
+      # the same step several times in a row is one line with a count
+      $ls = New-Object Collections.ArrayList
+      foreach ($l in @($r.lines)) { $p = if ($ls.Count) { $ls[$ls.Count - 1] }; if ($p -and $p.who -eq 'tool' -and $l.who -eq 'tool' -and $p.base -eq $l.text) { $p.n++; $p.text = "$($p.base)  ×$($p.n)" } else { [void]$ls.Add(@{ who = $l.who; text = $l.text; base = $l.text; n = 1 }) } }
+      foreach ($l in $ls) { [void]$c.list.Children.Add((New-ChatLine $l)) }
+    }
+    if ($atEnd) { $c.sv.UpdateLayout(); $c.sv.ScrollToEnd() }
+    Update-Island
+  }
+}
+
 # --- provider pills: several sessions of one agent (Claude Code, Codex, Gemini...) share one pill ---
 $clusterPills = @{}
 $providerMarks = @{ 'Claude Code' = @('✳', '#D97757'); 'Codex' = @('◎', '#10A37F'); 'Gemini CLI' = @('✦', '#4796E3'); 'T3 Code' = @('▲', '#C7C7CC'); 'Antigravity' = @('◆', '#A142F4') }
 function Get-ProviderMark([string]$kind) { if ($providerMarks.ContainsKey($kind)) { $providerMarks[$kind] } else { @('●', '#8E8E93') } }
 function New-ClusterPill([string]$kind) {
-  $p = New-Pill "k:$kind" 420 260
+  $p = New-Pill "k:$kind" 420 260   # wider runs past the island's window when other pills sit beside it
   $p.Kind = $kind
   $p.MGlyph.FontFamily = 'Segoe UI Symbol'   # the provider marks (✳ ◎ ✦); WPF doesn't fall back to it past the icon font
-  $p.HeadT = New-Text '' 13 $white $true
+  $p.Dot.Visibility = 'Collapsed'   # the title's "1 working" already says it
+  $p.HeadT = New-Text '' 13 $white $true; $p.HeadT.VerticalAlignment = 'Center'
+  # pinned: stays open, and keeps the island out, after the mouse leaves
+  $head = New-Object Windows.Controls.DockPanel
+  $p.PinB = New-Object Windows.Controls.Button -Property @{ FontFamily = $iconFont; FontSize = 13; Padding = '7,4'; Tag = $p; VerticalAlignment = 'Center' }
+  $p.PinB.Add_Click({ param($x) $q = $x.Tag; $q.Pinned = -not $q.Pinned; [DeskSfx]::Play('tick'); Sync-Pin $q; Update-Island })
+  [Windows.Controls.DockPanel]::SetDock($p.PinB, 'Right'); $p.PinB.VerticalAlignment = 'Top'; [void]$head.Children.Add($p.PinB)
+  # one chip per session, to open and close its chat; they scroll sideways with the wheel when they don't fit
+  $p.Chips = New-Object Windows.Controls.WrapPanel   # any number of sessions: chips wrap onto new lines
+  $p.Tabs = New-Object Windows.Controls.WrapPanel -Property @{ VerticalAlignment = 'Center' }   # home view: needs you / working / done
+  $p.ChipSv = New-Object Windows.Controls.ScrollViewer -Property @{ HorizontalScrollBarVisibility = 'Disabled'; VerticalScrollBarVisibility = 'Auto'; MaxHeight = 110; Content = $p.Chips }; if ($script:slimBar) { $p.ChipSv.Resources.Add([Windows.Controls.Primitives.ScrollBar], $script:slimBar) }
   $p.Rows = New-Object Windows.Controls.StackPanel -Property @{ Margin = '0,8,0,0' }
-  [void]$p.Detail.Children.Add($p.HeadT); [void]$p.Detail.Children.Add($p.Rows)
+  $p.RowSv = New-Object Windows.Controls.ScrollViewer -Property @{ VerticalScrollBarVisibility = 'Auto'; MaxHeight = 460; Content = $p.Rows }; if ($script:slimBar) { $p.RowSv.Resources.Add([Windows.Controls.Primitives.ScrollBar], $script:slimBar) }   # any number of session cards scroll
+  [void]$head.Children.Add($p.HeadT); [void]$head.Children.Add($p.Tabs); [void]$head.Children.Add($p.ChipSv); [void]$p.Detail.Children.Add($head); [void]$p.Detail.Children.Add($p.RowSv)
+  $p.MLogos = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal'; VerticalAlignment = 'Center' }; $p.Mini.Children.Insert(0, $p.MLogos)
+  $p.GlowRot = New-Object Windows.Media.RotateTransform(0, 0.5, 0.5)
+  $p.GlowBrush = New-Object Windows.Media.LinearGradientBrush -Property @{ RelativeTransform = $p.GlowRot }
+  foreach ($o in 0, 0.5, 1) { [void]$p.GlowBrush.GradientStops.Add((New-Object Windows.Media.GradientStop((& $brush '#FF9F0A').Color, $o))) }
+  # inner glow: an outer shadow gets cut square by the island's edges, so the tint turns inside the pill with the border
+  $p.GlowFill = New-Object Windows.Media.LinearGradientBrush -Property @{ RelativeTransform = $p.GlowRot }
+  foreach ($o in 0, 0.5, 1) { [void]$p.GlowFill.GradientStops.Add((New-Object Windows.Media.GradientStop($pillBg.Color, $o))) }
+  Sync-Pin $p
   return $p
 }
+function Sync-Pin($p) {
+  $p.PinB.Content = [string][char]$(if ($p.Pinned) { 0xE840 } else { 0xE718 })   # filled pin while pinned
+  $p.PinB.Foreground = if ($p.Pinned) { $blue } else { $white }
+  $p.PinB.ToolTip = if ($p.Pinned) { 'Unpin: closes when the mouse leaves' } else { 'Pin: stays open when the mouse leaves' }
+}
+# opens one session's chat, or closes it if it is the one open
+function Switch-Chat([string]$id) {
+  if ($script:chatOpen[$id]) { $script:chatOpen.Remove($id); [DeskSfx]::Play('close') } else { $script:chatOpen.Clear(); $script:chatOpen[$id] = $true; [DeskSfx]::Play('pop') }   # one at a time, so the pill stays a sensible size
+  $script:rowsDirty = $true; Update-Island
+}
+# a session's state as a small tinted label: Working · 2m, Waiting, Ready
+function New-StatusBadge($a, $now) {
+  $working = $a.status -eq 'working'; $waiting = $a.waiting -and -not $working
+  $t, $fg, $bg = if ($working) { "Working$(if ($a.workSince) { ' · ' + (Format-Span ($now - [datetime]$a.workSince)) })", $amber, '#2EFF9F0A' } elseif ($waiting) { 'Waiting for you', $blue, '#2E0A84FF' } else { 'Ready', $muted, '#1FFFFFFF' }
+  $b = New-Object Windows.Controls.Border -Property @{ CornerRadius = 9; Padding = '8,2,8,3'; Background = (& $brush $bg); VerticalAlignment = 'Center'; Margin = '10,0,0,0' }
+  $b.Child = New-Text $t 11 $fg $true; return $b
+}
+# selected: a light chip, like a picked tab; the name's colour says working (amber) or waiting (blue)
+function New-SessionChip($a) {
+  $working = $a.status -eq 'working'; $waiting = $a.waiting -and -not $working; $sel = [bool]$script:chatOpen[[string]$a.id]
+  $b = New-Object Windows.Controls.Border -Property @{ CornerRadius = 14; Padding = '12,5,12,6'; Margin = '0,0,6,6'; Cursor = 'Hand'; Tag = [string]$a.id; Width = 128; Background = (& $brush $(if ($sel) { '#F2F2F7' } else { '#1C1C1E' })) }
+  $n = if ($a.title) { "$($a.title)" } else { Get-Name $a }
+  $fg = if ($sel) { & $brush '#1C1C1E' } elseif ($working) { $amber } elseif ($waiting) { $blue } else { & $brush '#D9FFFFFF' }
+  $tb = New-Text $n 12 $fg $sel; $tb.TextTrimming = 'CharacterEllipsis'; $b.ToolTip = Get-Name $a   # same width for every chip, so the row never shifts
+  $mk = Get-ProviderMark $a.kind; $lg = New-Text $mk[0] 11.5 (& $brush $mk[1]) $false; $lg.FontFamily = 'Segoe UI Symbol'; $lg.Margin = '0,0,6,0'; $lg.VerticalAlignment = 'Center'
+  $row = New-Object Windows.Controls.DockPanel; [void]$row.Children.Add($lg); [void]$row.Children.Add($tb); $b.Child = $row
+  $b.Add_MouseLeftButtonUp({ param($x) Switch-Chat $x.Tag })
+  return $b
+}
 # one session as a card: status, name, what it's doing, what you asked, and its numbers; click brings its window up
+# cards: hold one to bring up its window (it presses in while held); a click opens its chat
+$script:hold = $null; $script:lastAct = @{}
+function Set-CardScale($card, [double]$to, [double]$ms, $ease) {
+  $s = $card.RenderTransform.Children[0]
+  $an = New-Object Windows.Media.Animation.DoubleAnimation($to, [Windows.Duration]::new([TimeSpan]::FromMilliseconds($ms))); if ($ease) { $an.EasingFunction = $ease }
+  $s.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $an); $s.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $an)
+}
+function Start-CardHold($card) {
+  Set-CardScale $card 0.95 550 $null
+  $t = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(550) }
+  $script:hold = @{ card = $card; timer = $t; fired = $false }
+  $t.Add_Tick({
+    $h = $script:hold; if (-not $h) { return }
+    $h.timer.Stop(); $h.fired = $true; [DeskSfx]::Play('pop')
+    Set-CardScale $h.card 1 420 (New-Object Windows.Media.Animation.ElasticEase -Property @{ Oscillations = 1; Springiness = 5 })
+    $a = @($script:state.agents | Where-Object { $_ -and [string]$_.id -eq $h.card.Tag })[0]; if ($a) { Show-AgentWindow $a }
+  })
+  $t.Start()
+}
+# true when it was a click: let go before the hold fired
+function Stop-CardHold($card) {
+  $h = $script:hold; if (-not $h -or $h.card -ne $card) { return $false }
+  $script:hold = $null; $h.timer.Stop()
+  if (-not $h.fired) { Set-CardScale $card 1 160 $null; return $true }
+  return $false
+}
+# three dots that pulse in turn, like someone typing
+function New-TypingDots($color) {
+  $sp = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal'; VerticalAlignment = 'Center'; Margin = '0,0,7,0' }
+  for ($i = 0; $i -lt 3; $i++) {
+    $d = New-Object Windows.Shapes.Ellipse -Property @{ Width = 4; Height = 4; Fill = $color; Margin = '0,0,2.5,0'; Opacity = 0.25 }
+    $an = New-Object Windows.Media.Animation.DoubleAnimation(0.25, 1, [Windows.Duration]::new([TimeSpan]::FromMilliseconds(420))) -Property @{ AutoReverse = $true; RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever; BeginTime = [TimeSpan]::FromMilliseconds($i * 160) }
+    $d.BeginAnimation([Windows.Shapes.Ellipse]::OpacityProperty, $an); [void]$sp.Children.Add($d)
+  }
+  return $sp
+}
+# what it wants to do, with Allow / Deny typed into its terminal
+function New-ApproveRow($a) {
+  $ap = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal'; Margin = '0,8,0,2' }
+  $ok = New-Object Windows.Controls.Button -Property @{ Content = 'Allow'; Tag = $a; Padding = '14,4'; FontSize = 12; Background = $blue }
+  $no = New-Object Windows.Controls.Button -Property @{ Content = 'Deny'; Tag = $a; Padding = '14,4'; FontSize = 12; Margin = '8,0,0,0' }
+  # shortcut: Enter picks its menu's first choice (allow) and Esc refuses, as in its terminal; read its real choices if they ever differ
+  $ok.Add_Click({ param($x) [DeskSfx]::Play('tick'); Send-Console $x.Tag '' 13; Show-Notice "Allowed: $($x.Tag.approval)" '' $green 2.5 })
+  $no.Add_Click({ param($x) [DeskSfx]::Play('close'); Send-Console $x.Tag '' 27; Show-Notice "Denied: $($x.Tag.approval)" '' $amber 2.5 })
+  $wt = New-Text "Wants to: $($a.approval)" 12 $blue $true; $wt.Margin = '0,6,0,0'; $wt.TextWrapping = 'Wrap'
+  [void]$ap.Children.Add($ok); [void]$ap.Children.Add($no)
+  return @($wt, $ap)
+}
+# home view: the agent's logo, and beside it a speech bubble with what it is doing right now
+function New-AgentBubble($a, $now, [string]$text, [bool]$working, [bool]$waiting) {
+  $row = New-Object Windows.Controls.DockPanel
+  $node = New-Node $a.kind 24 $(if ($working) { 'working' } elseif ($waiting) { 'waiting' } else { 'ready' })
+  $node.VerticalAlignment = 'Top'; $node.Margin = '0,0,10,0'; $node.ToolTip = $a.kind; [void]$row.Children.Add($node)
+  $bub = New-Object Windows.Controls.Border -Property @{ CornerRadius = '4,16,16,16'; Padding = '12,7,12,9'; HorizontalAlignment = 'Left'; RenderTransformOrigin = '0,0'
+    Background = (& $brush $(if ($working) { '#24FF9F0A' } elseif ($waiting) { '#240A84FF' } else { '#2C2C2E' })) }   # the square corner points at the logo, like a speech bubble
+  if ($waiting) { $bub.BorderBrush = $blue; $bub.BorderThickness = 1 }
+  $in = New-Object Windows.Controls.StackPanel
+  # who, and how it is: how long it has worked, or that it needs you
+  $hd = New-Object Windows.Controls.DockPanel -Property @{ Margin = '0,0,0,2' }
+  $stT = if ($working) { if ($a.workSince) { Format-Span ($now - [datetime]$a.workSince) } else { 'working' } } elseif ($waiting) { 'needs you' } else { 'done' }
+  $st = New-Text $stT 11 $(if ($working) { $amber } elseif ($waiting) { $blue } else { $muted }) $true; $st.Margin = '12,0,0,0'
+  [Windows.Controls.DockPanel]::SetDock($st, 'Right'); [void]$hd.Children.Add($st)
+  $nm = if ($a.title) { "$($a.title)" } else { Get-Name $a }; if ($nm -cmatch '^([A-Z0-9][A-Z0-9 ,.''!?&:/-]{5,}?)(\s*\(.*\))?$') { $nm = $Matches[1].Substring(0, 1) + $Matches[1].Substring(1).ToLower() + $Matches[2] }   # an all-caps title reads calmer in sentence case
+  $nt = New-Text $nm 11.5 (& $brush '#B3FFFFFF') $true; $nt.TextTrimming = 'CharacterEllipsis'; [void]$hd.Children.Add($nt); [void]$in.Children.Add($hd)
+  # what it says: typing dots while it works, its last words when done
+  if ($working) {
+    $ln = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }; [void]$ln.Children.Add((New-TypingDots $amber))
+    $t = New-Text $(if ($text) { $text } else { 'Thinking…' }) 12.5 $amber $false; $t.TextTrimming = 'CharacterEllipsis'; $t.MaxWidth = 290; [void]$ln.Children.Add($t); [void]$in.Children.Add($ln)
+  } else {
+    $t = New-Text $(if ($text) { $text } else { 'Ready for a task' }) 12.5 $(if ($text) { & $brush '#EBFFFFFF' } else { $muted }) $false
+    $t.TextWrapping = 'Wrap'; $t.MaxHeight = 52; $t.TextTrimming = 'CharacterEllipsis'; [void]$in.Children.Add($t)   # three lines at most
+  }
+  if ($a.approval) { foreach ($e in New-ApproveRow $a) { [void]$in.Children.Add($e) } }
+  $bub.Child = $in; [void]$row.Children.Add($bub)
+  # a new line pops out of the logo
+  $key = "$($a.id)|$text|$working"
+  if (-not $script:lastSay) { $script:lastSay = @{} }   # its own record: the text card keeps lastAct
+  if ($script:lastSay[[string]$a.id] -ne $key) {
+    $sc = New-Object Windows.Media.ScaleTransform(0.85, 0.85); $bub.RenderTransform = $sc
+    $pop = New-Object Windows.Media.Animation.DoubleAnimation(1, [Windows.Duration]::new([TimeSpan]::FromMilliseconds(340))) -Property @{ EasingFunction = (New-Object Windows.Media.Animation.BackEase -Property @{ Amplitude = 0.4 }) }
+    $sc.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $pop); $sc.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $pop)
+  }
+  $script:lastSay[[string]$a.id] = $key
+  return $row
+}
+# a filter tab on the home view: name and count; the picked one is light
+function New-AgentTab($p, [string]$key, [string]$name, [int]$n, $color, [bool]$on) {
+  $b = New-Object Windows.Controls.Border -Property @{ CornerRadius = 12; Padding = '10,4,11,5'; Margin = '0,0,6,4'; Cursor = 'Hand'; Tag = @{ p = $p; t = $key }; Background = (& $brush $(if ($on) { '#3A3A3C' } else { '#00000000' })) }
+  $r = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }
+  [void]$r.Children.Add((New-Text $name 12 $(if ($on) { $white } else { $muted }) $on))
+  $c = New-Text " $n" 12 $(if ($n) { $color } else { $muted }) $true; [void]$r.Children.Add($c); $b.Child = $r
+  $b.Add_MouseLeftButtonUp({ param($x) $x.Tag.p.tabPick = $x.Tag.t; $x.Tag.p.limit = 20; [DeskSfx]::Play('tick'); $script:rowsDirty = $true; Update-Island })
+  return $b
+}
+# a finished session as a small logo: hover for its name and last words, click opens its chat, hold shows its window
+function New-AgentTile($a) {
+  $t = New-Object Windows.Controls.Border -Property @{ CornerRadius = 10; Padding = '3'; Margin = '0,0,4,4'; Cursor = 'Hand'; Tag = [string]$a.id; Background = $clear }
+  $t.Child = New-Node $a.kind 18 'ready'
+  $t.ToolTip = (@("$(if ($a.title) { $a.title } else { Get-Name $a })", "$($a.summary)" -replace '\[([^\]]+)\]\([^)\s]+\)', '$1') | Where-Object { $_ }) -join "`n"
+  $tg = New-Object Windows.Media.TransformGroup; [void]$tg.Children.Add((New-Object Windows.Media.ScaleTransform(1, 1))); [void]$tg.Children.Add((New-Object Windows.Media.TranslateTransform(0, 0)))
+  $t.RenderTransform = $tg; $t.RenderTransformOrigin = '0.5,0.5'
+  $t.Add_MouseEnter({ param($x) $x.Background = & $brush '#1FFFFFFF' })
+  $t.Add_MouseLeave({ param($x) $x.Background = $clear; [void](Stop-CardHold $x) })
+  $t.Add_MouseLeftButtonDown({ param($x) Start-CardHold $x })
+  $t.Add_MouseLeftButtonUp({ param($x) if (Stop-CardHold $x) { Switch-Chat $x.Tag } })
+  return $t
+}
 function New-AgentRow($a, $now) {
   $working = $a.status -eq 'working'; $waiting = $a.waiting -and -not $working
-  $card = New-Object Windows.Controls.Border -Property @{ Background = (& $brush '#1C1C1E'); CornerRadius = 10; Padding = '10,8'; Margin = '0,0,0,6'; Tag = $a.hwnd; Cursor = 'Hand' }
+  $card = New-Object Windows.Controls.Border -Property @{ Background = (& $brush '#1C1C1E'); CornerRadius = 10; Padding = '10,8'; Margin = '0,0,0,6'; Tag = [string]$a.id; Cursor = 'Hand' }
   if ($waiting) { $card.BorderBrush = $blue; $card.BorderThickness = 1 }
   $sp = New-Object Windows.Controls.StackPanel
   $top = New-Object Windows.Controls.DockPanel
-  $dot = New-Object Windows.Shapes.Ellipse -Property @{ Width = 8; Height = 8; Margin = '0,0,8,0'; Fill = $(if ($working) { $amber } elseif ($waiting) { $blue } else { $green }) }
-  [void]$top.Children.Add($dot)
-  $when = if ($working -and $a.workSince) { Format-Span ($now - [datetime]$a.workSince) } elseif ($waiting) { 'waiting' } else { 'ready' }
-  $r = New-Text $when 11.5 $(if ($waiting) { $blue } else { $muted }) $false; $r.Margin = '8,0,0,0'
-  [Windows.Controls.DockPanel]::SetDock($r, 'Right'); [void]$top.Children.Add($r)
+  $r = New-StatusBadge $a $now; [Windows.Controls.DockPanel]::SetDock($r, 'Right'); [void]$top.Children.Add($r)
   $name = if ($a.title -and $a.project) { "$($a.title) · $($a.project)" } else { Get-Name $a }
-  [void]$top.Children.Add((New-Text $name 12.5 $white $true))
+  $mk = Get-ProviderMark $a.kind; $lg = New-Text $mk[0] 13 (& $brush $mk[1]) $false; $lg.FontFamily = 'Segoe UI Symbol'; $lg.Margin = '0,0,7,0'; $lg.VerticalAlignment = 'Center'; $lg.ToolTip = $a.kind; [void]$top.Children.Add($lg)
+  $nt = New-Text $name 13 $white $true; $nt.VerticalAlignment = 'Center'; [void]$top.Children.Add($nt)
   [void]$sp.Children.Add($top)
-  $now1 = if ($working) { if ($a.activity) { $a.activity } else { 'Thinking…' } } elseif ($a.summary) { $a.summary } else { '' }
-  if ($now1) { $t = New-Text $now1 12 $(if ($waiting) { $blue } else { & $brush '#D9FFFFFF' }) $false; $t.Margin = '16,3,0,0'; [void]$sp.Children.Add($t) }
-  if ($a.task) { $t = New-Text "You asked: $($a.task)" 11.5 $muted $false; $t.Margin = '16,2,0,0'; [void]$sp.Children.Add($t) }
+  $now1 = $(if ($working) { if ($a.activity) { $a.activity } else { 'Thinking…' } } elseif ($a.summary) { $a.summary } else { '' }) -replace '\[([^\]]+)\]\([^)\s]+\)', '$1' -replace '\*\*|`', ''
+  $open = [bool]$script:chatOpen[[string]$a.id]   # open: the chat says all this, so the card is just its title
+  if ($now1 -and -not $open -and $working) {
+    $bub = New-Object Windows.Controls.Border -Property @{ Background = (& $brush '#2EFF9F0A'); CornerRadius = 10; Padding = '9,4,10,4'; Margin = '0,6,0,0'; HorizontalAlignment = 'Left'; RenderTransformOrigin = '0,0.5' }
+    $br = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }; [void]$br.Children.Add((New-TypingDots $amber))
+    $bt = New-Text $now1 12 $amber $false; $bt.TextTrimming = 'CharacterEllipsis'; $bt.MaxWidth = 330; [void]$br.Children.Add($bt); $bub.Child = $br
+    if ($script:lastAct[[string]$a.id] -ne $now1) {   # a new step: the bubble pops in
+      $sc = New-Object Windows.Media.ScaleTransform(0.8, 0.8); $bub.RenderTransform = $sc; $bub.Opacity = 0
+      $pop = New-Object Windows.Media.Animation.DoubleAnimation(1, [Windows.Duration]::new([TimeSpan]::FromMilliseconds(320))) -Property @{ EasingFunction = (New-Object Windows.Media.Animation.BackEase -Property @{ Amplitude = 0.45 }) }
+      $sc.BeginAnimation([Windows.Media.ScaleTransform]::ScaleXProperty, $pop); $sc.BeginAnimation([Windows.Media.ScaleTransform]::ScaleYProperty, $pop)
+      $bub.BeginAnimation([Windows.Controls.Border]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0, 1, [Windows.Duration]::new([TimeSpan]::FromMilliseconds(200)))))
+    }
+    $script:lastAct[[string]$a.id] = $now1; [void]$sp.Children.Add($bub)
+  }
+  elseif ($now1 -and -not $open) { $t = New-Text $now1 12 $(if ($waiting) { $blue } else { & $brush '#D9FFFFFF' }) $false; $t.Margin = '0,4,0,0'; $t.TextTrimming = 'CharacterEllipsis'; [void]$sp.Children.Add($t) }
+  if ($a.task -and -not $open) { $t = New-Text "You asked: $($a.task)" 11.5 $muted $false; $t.Margin = '0,2,0,0'; [void]$sp.Children.Add($t) }
+  if ($a.approval) { foreach ($e in New-ApproveRow $a) { [void]$sp.Children.Add($e) } }
+
   $ctxMax = if ($a.context -gt 200000) { 1000000 } else { 200000 }
   $facts = @(
     $(if ($a.model) { Format-Model $a.model }),
@@ -815,33 +1188,112 @@ function New-AgentRow($a, $now) {
     $(if ($a.tokens) { "$(Format-Tokens $a.tokens) tokens" }),
     $(if ($a.git -and $a.git.branch) { "$($a.git.branch)$(if ($a.git.changed) { " +$($a.git.changed)" })" })
   ) | Where-Object { $_ }
-  if ($facts) { $t = New-Text ($facts -join '  ·  ') 11 $muted $false; $t.Margin = '16,3,0,0'; [void]$sp.Children.Add($t) }
+  if ($facts -and -not $open) { $t = New-Text ($facts -join '  ·  ') 11 $muted $false; $t.Margin = '0,4,0,0'; [void]$sp.Children.Add($t) }
+  if ($open) { $c = Get-Chat $a; if ($c.ui.Parent) { $c.ui.Parent.Children.Remove($c.ui) }; [void]$sp.Children.Add($c.ui) }   # the same chat moves to the new card, so nothing typed is lost
   $card.Child = $sp
-  $card.Add_MouseEnter({ param($x) $x.Background = & $brush '#2C2C2E' })
-  $card.Add_MouseLeave({ param($x) $x.Background = & $brush '#1C1C1E' })
-  $card.Add_MouseLeftButtonDown({ param($x) if ($x.Tag) { [void][DeskNative]::Focus([long]$x.Tag) } else { Show-Notice 'This session runs in the background' 'no window' $grey 3 } })
+  if (-not $open) { $card.Child = New-AgentBubble $a $now $now1 $working $waiting; $card.Background = $clear; $card.BorderThickness = 0; $card.Padding = '4,5'; $card.Uid = 'bubble' }
+  $tg = New-Object Windows.Media.TransformGroup; [void]$tg.Children.Add((New-Object Windows.Media.ScaleTransform(1, 1))); [void]$tg.Children.Add((New-Object Windows.Media.TranslateTransform(0, 0)))
+  $card.RenderTransform = $tg; $card.RenderTransformOrigin = '0.5,0.5'
+  $card.Add_MouseEnter({ param($x) $x.Background = & $brush $(if ($x.Uid -eq 'bubble') { '#0FFFFFFF' } else { '#2C2C2E' }) })
+  $card.Add_MouseLeave({ param($x) $x.Background = & $brush $(if ($x.Uid -eq 'bubble') { '#00000000' } else { '#1C1C1E' }); [void](Stop-CardHold $x) })   # sliding off cancels a hold
+  # click opens or closes its chat, hold brings up its window; clicks inside the chat stay there
+  $card.Add_MouseLeftButtonDown({ param($x) $c = $script:chats[$x.Tag]; if ($c -and $c.ui.IsMouseOver) { return }; Start-CardHold $x })
+  $card.Add_MouseLeftButtonUp({ param($x) $c = $script:chats[$x.Tag]; if ($c -and $c.ui.IsMouseOver) { return }; if (Stop-CardHold $x) { Switch-Chat $x.Tag } })
   return $card
 }
 function Update-ClusterPill($p, $list, $now) {
   $work = @($list | Where-Object { $_.status -eq 'working' }); $wait = @($list | Where-Object { $_.waiting -and $_.status -ne 'working' })
-  $mark = Get-ProviderMark $p.Kind
-  $p.Dot.Fill = if ($work.Count) { $amber } elseif ($wait.Count) { $blue } else { $green }
+ $p.Dot.Fill = if ($work.Count) { $amber } elseif ($wait.Count) { $blue } else { $green }
   $p.Dot.Opacity = if ($work.Count -and $now.Second % 2) { 0.35 } else { 1 }
-  $p.Border.BorderBrush = if ($wait.Count) { $blue } else { $edge }
+  if (-not ($wait.Count -or $work.Count)) { $p.Border.BorderBrush = $edge }
   $parts = @("$($list.Count) sessions") + @($(if ($work.Count) { "$($work.Count) working" }), $(if ($wait.Count) { "$($wait.Count) waiting" }) | Where-Object { $_ })
   $p.Title.Text = $p.Kind; $p.Right.Text = ($parts | Select-Object -Skip 1) -join ' · '
   if (-not $p.Right.Text) { $p.Right.Text = "$($list.Count) open" }
+  $ny = $script:needYou; if ($ny -and $now -lt $ny.until -and @($list | Where-Object { [string]$_.id -eq $ny.id }).Count) { $p.Title.Text = $ny.text; $p.Right.Text = '' }
   # bubble: the provider's mark and how many; blue when one waits for you, amber while any works
   $txt = if ($wait.Count) { "$($list.Count) · reply" } elseif ($work.Count) { "$($work.Count)/$($list.Count)" } else { "$($list.Count)" }
-  Set-Mini $p -glyph $mark[0] -color (& $brush $mark[1]) -text $txt -textColor $(if ($wait.Count) { $blue } elseif ($work.Count) { $amber } else { $muted })
-  if ($p.hover) {
-    $p.HeadT.Text = "$($p.Kind)  ·  $($parts -join ' · ')"
-    $sig = (($list | ForEach-Object { "$($_.id)/$($_.status)/$($_.waiting)/$($_.activity)/$($_.summary)/$($_.task)" }) -join '|') + '@' + $now.ToString('HH:mm')
-    if ($sig -ne $p.rowSig) {
-      $p.rowSig = $sig; $p.Rows.Children.Clear()
-      # the ones that need you first, then the busy ones
-      foreach ($a in @($wait) + @($work) + @($list | Where-Object { $_ -notin $wait -and $_ -notin $work })) { [void]$p.Rows.Children.Add((New-AgentRow $a $now)) }
+  Set-Mini $p -text $txt -textColor $(if ($wait.Count) { $blue } elseif ($work.Count) { $amber } else { $muted })
+  # one logo per session in its state colour: blue needs you, amber working, green done; the rest as +N
+  $ordered = @($wait) + @($work) + @($list | Where-Object { $_ -notin $wait -and $_ -notin $work })
+  $lsig = ($ordered | ForEach-Object { "$($_.kind)/$($_.status)/$($_.waiting)" }) -join '|'
+  if ($lsig -ne $p.logoSig) {
+    $p.logoSig = $lsig; $p.MLogos.Children.Clear()
+    foreach ($a in @($ordered | Select-Object -First 6)) {
+      $st = if ($a.status -eq 'working') { $amber } elseif ($a.waiting) { $blue } else { $green }
+      $t = New-Text (Get-ProviderMark $a.kind)[0] 12.5 $st $false; $t.FontFamily = 'Segoe UI Symbol'; $t.Margin = '0,0,4,0'; $t.VerticalAlignment = 'Center'; [void]$p.MLogos.Children.Add($t)
     }
+  }
+  $p.MText.Text = if ($list.Count -gt 6) { "+$($list.Count - 6)  $txt" } else { $txt }; $p.MText.Margin = '2,0,0,0'
+  # glow: a gradient that turns slowly round the edge, amber while working, blue when one needs you
+  $glow = if ($wait.Count) { '#0A84FF', '#A142F4' } elseif ($work.Count) { '#FF9F0A', '#FF453A' } else { $null }
+  if ($glow) {
+    $p.GlowBrush.GradientStops[0].Color = (& $brush $glow[0]).Color; $p.GlowBrush.GradientStops[1].Color = (& $brush $glow[1]).Color; $p.GlowBrush.GradientStops[2].Color = (& $brush $glow[0]).Color
+    # mixed into the pill's own colour, keeping its opacity: a see-through tint would show the desktop behind
+    $bg = $pillBg.Color; $mix = { param($hex, $t) $c = (& $brush $hex).Color; [Windows.Media.Color]::FromArgb($bg.A, [byte]($bg.R + ($c.R - $bg.R) * $t), [byte]($bg.G + ($c.G - $bg.G) * $t), [byte]($bg.B + ($c.B - $bg.B) * $t)) }
+    $p.GlowFill.GradientStops[0].Color = & $mix $glow[0] 0.28; $p.GlowFill.GradientStops[1].Color = $bg; $p.GlowFill.GradientStops[2].Color = & $mix $glow[1] 0.2
+    if (-not $p.glowOn) { $p.glowOn = $true; $p.GlowRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0, 360, [Windows.Duration]::new([TimeSpan]::FromSeconds(3))) -Property @{ RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever })) }
+    $p.Border.BorderBrush = $p.GlowBrush; $p.Border.BorderThickness = 1.5; $p.Border.Background = $p.GlowFill
+  } elseif ($p.glowOn) { $p.glowOn = $false; $p.GlowRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $null); $p.Border.BorderThickness = 1; $p.Border.Background = $pillBg }   # stopped: no animation left running
+  $typing = [bool]($script:chatFocus -and @($list | Where-Object { [string]$_.id -eq $script:chatFocus }).Count)
+  $p.force = $typing -or [bool]$p.Pinned   # stays open while you type, or while pinned
+  $opening = -not $p.wasOpen; $p.wasOpen = [bool]($p.hover -or $p.force)   # just opened: the cards slide in again
+  if ($opening -and $p.wasOpen) { $script:rowsDirty = $true }
+  if ($p.hover -or $p.force) {
+    $p.HeadT.Text = $parts -join '  ·  '
+    # home view: tabs for needs you / working / done; it opens on the most urgent, and a click keeps your pick while it stays open
+    $done = @($list | Where-Object { $_ -notin $wait -and $_ -notin $work })
+    if ($opening -or -not $p.limit) { $p.tabPick = $null; $p.limit = 20 }
+    $tab = if ($p.tabPick) { $p.tabPick } elseif ($wait.Count) { 'wait' } elseif ($work.Count) { 'work' } else { 'done' }
+    $group = @(switch ($tab) { 'wait' { $wait } 'work' { $work } default { $done } })
+    $page = @($group | Select-Object -First $p.limit)   # the first 20, then "Show more": hundreds of rows would make every redraw slow
+    $sel = @($list | Where-Object { $script:chatOpen[[string]$_.id] })
+    # redrawn only when what is on screen changes, so with many sessions the others' steps don't rebuild the list
+    $vis = if ($sel.Count) { $sel } elseif ($tab -eq 'done') { @() } else { $page }
+    $sig = "$tab/$($p.limit)/$($wait.Count)/$($work.Count)/$($done.Count)/" + (($vis | ForEach-Object { "$($_.id)/$($_.status)/$($_.waiting)/$($_.activity)/$($_.summary)/$($_.task)/$($_.approval)" }) -join '|') + '@' + $now.ToString('HH:mm')
+    if ($tab -eq 'done' -and -not $sel.Count) { $sig += ';' + (($page | ForEach-Object { "$($_.id)$($_.kind)" }) -join ',') }
+    if ($sel.Count) { $sig += ';' + (($list | ForEach-Object { "$($_.id)/$($_.status)/$($_.waiting)" }) -join ',') }   # the chips show every session's colour
+    $sig += ';' + ($script:chatOpen.Keys -join ',')
+    if (($sig -ne $p.rowSig -or $script:rowsDirty) -and -not $typing) {   # not while typing: rebuilding would take the text box away
+      $p.rowSig = $sig; $script:rowsDirty = $false; $p.Rows.Children.Clear(); $p.Chips.Children.Clear(); $p.Tabs.Children.Clear()
+      if ($sel.Count) {
+        # a chat open: that session, with a chip per session to switch and Home to go back
+        $hb = New-Object Windows.Controls.Border -Property @{ CornerRadius = 14; Padding = '11,5,12,6'; Margin = '0,0,6,6'; Cursor = 'Hand'; Background = (& $brush '#1C1C1E'); ToolTip = 'All sessions' }
+        $hr = New-Object Windows.Controls.StackPanel -Property @{ Orientation = 'Horizontal' }; $hg = New-Text ([string][char]0xE80F) 12 $white $false; $hg.FontFamily = $iconFont; $hg.Margin = '0,1,6,0'
+        [void]$hr.Children.Add($hg); [void]$hr.Children.Add((New-Text 'Home' 12 $white $false)); $hb.Child = $hr
+        $hb.Add_MouseLeftButtonUp({ $script:chatOpen.Clear(); [DeskSfx]::Play('close'); $script:rowsDirty = $true; Update-Island })
+        [void]$p.Chips.Children.Add($hb)
+        foreach ($a in $list) { [void]$p.Chips.Children.Add((New-SessionChip $a)) }   # oldest first and never reordered, so a chip doesn't move under the mouse
+        foreach ($a in $sel) { [void]$p.Rows.Children.Add((New-AgentRow $a $now)) }
+      } else {
+        foreach ($t in @(@('wait', 'Needs you', $wait.Count, $blue), @('work', 'Working', $work.Count, $amber), @('done', 'Done', $done.Count, $green))) { [void]$p.Tabs.Children.Add((New-AgentTab $p $t[0] $t[1] $t[2] $t[3] ($t[0] -eq $tab))) }
+        if ($tab -eq 'done') {
+          $wp = New-Object Windows.Controls.WrapPanel -Property @{ Margin = '2,4,0,4' }
+          foreach ($a in $page) { [void]$wp.Children.Add((New-AgentTile $a)) }
+          [void]$p.Rows.Children.Add($wp)
+        } else { foreach ($a in $page) { [void]$p.Rows.Children.Add((New-AgentRow $a $now)) } }
+        if (-not $group.Count) { $e = New-Text $(switch ($tab) { 'wait' { 'Nothing needs you' } 'work' { 'Nothing is working' } default { 'Nothing finished yet' } }) 12.5 $muted $false; $e.Margin = '4,10,0,10'; [void]$p.Rows.Children.Add($e) }
+        if ($group.Count -gt $p.limit) {
+          $mb = New-Object Windows.Controls.Button -Property @{ Content = "Show $([Math]::Min(20, $group.Count - $p.limit)) more  ·  $($group.Count - $p.limit) left"; Tag = $p; Padding = '12,5'; FontSize = 12; Margin = '0,6,0,2'; HorizontalAlignment = 'Center' }
+          $mb.Add_Click({ param($x) $x.Tag.limit += 20; $script:rowsDirty = $true; Update-Island })
+          [void]$p.Rows.Children.Add($mb)
+        }
+      }
+      $p.ChipSv.Visibility = if ($sel.Count) { 'Visible' } else { 'Collapsed' }; $p.Tabs.Visibility = if ($sel.Count) { 'Collapsed' } else { 'Visible' }; $p.HeadT.Visibility = 'Collapsed'
+      # the home view slides in, the first few rows one after another, when it opens or its tab changes
+      $view = if ($sel.Count) { 'chat' } else { "home/$tab" }
+      if ($view -ne 'chat' -and ($p.view -ne $view -or $opening)) {
+        $i = 0
+        foreach ($cd in @($p.Rows.Children | Select-Object -First 8)) {
+          $cd.Opacity = 0; $bt = [TimeSpan]::FromMilliseconds(40 + $i * 55); $i++
+          $cd.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-Object Windows.Media.Animation.DoubleAnimation(0, 1, [Windows.Duration]::new([TimeSpan]::FromMilliseconds(240))) -Property @{ BeginTime = $bt }))
+          if ($cd.RenderTransform -is [Windows.Media.TransformGroup]) {
+            $tt = $cd.RenderTransform.Children[1]; $tt.Y = 12
+            $tt.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-Object Windows.Media.Animation.DoubleAnimation(12, 0, [Windows.Duration]::new([TimeSpan]::FromMilliseconds(320))) -Property @{ BeginTime = $bt; EasingFunction = (New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }) }))
+          }
+        }
+      }
+      $p.view = $view
+    }    foreach ($a in $list) { if ($script:chatOpen[[string]$a.id]) { Update-Chat (Get-Chat $a) $now } }
   }
 }
 
@@ -888,7 +1340,7 @@ $win.Add_Deactivated({ Close-Find $false; if ($script:replyPill) { Close-Reply }
 $script:notice = $null; $script:noticeRight = ''; $script:noticeBrush = $green; $script:noticeUntil = [datetime]::MinValue
 function Show-Notice([string]$text, [string]$right, $dot, [double]$seconds) {
   $script:notice = $text; $script:noticeRight = $right; $script:noticeBrush = $dot; $script:noticeFile = $null
-  $script:noticeUntil = (Get-Date).AddSeconds($seconds)
+  $script:noticeUntil = (Get-Date).AddSeconds([Math]::Max($seconds, [Math]::Max(3, 1 + $text.Length / 15)))   # 3 s at least, longer text longer, so it can be read
 }
 # a new notification takes over the notifications pill the same way
 $script:flash = $null; $script:flashIcon = $null; $script:flashUntil = [datetime]::MinValue
@@ -925,6 +1377,7 @@ function New-AskCard($p) {
       $id, $d = $s.Tag -split '\|'
       Send-Api "decide?id=$id&d=$d"
       $script:answered[$id] = $true; $script:askSig = ''
+      [DeskSfx]::Play($(if ($d -eq 'allow') { 'ok' } else { 'close' }))
       Show-Notice $(if ($d -eq 'allow') { 'Allowed' } else { 'Denied' }) '' $(if ($d -eq 'allow') { $green } else { $grey }) 2
       Update-Island })
     [void]$row.Children.Add($b)
@@ -959,7 +1412,7 @@ function New-QuestionPanel($p, $who) {
   $send.Add_Click({ param($s)
     $id, $picks = $s.Tag
     Send-Api "decide?id=$id&d=answer" (ConvertTo-Json -Compress -InputObject @($picks | ForEach-Object { , @($_) }))
-    $script:answered["$id"] = $true; $script:askSig = ''; Show-Notice 'Answer sent' '' $green 2; Update-Island })
+    $script:answered["$id"] = $true; $script:askSig = ''; [DeskSfx]::Play('ok'); Show-Notice 'Answer sent' '' $green 2; Update-Island })
   $term = New-Object Windows.Controls.Button -Property @{ Content = 'Answer in terminal'; Tag = "$($p.id)"; Margin = '8,0,0,0' }
   $term.Add_Click({ param($s) Send-Api "decide?id=$($s.Tag)&d=expire"; $script:answered[$s.Tag] = $true; $script:askSig = ''; Update-Island })
   [void]$row.Children.Add($send); [void]$row.Children.Add($term); [void]$sp.Children.Add($row)
@@ -1039,7 +1492,7 @@ function Update-Music($m, $now) {
 . (Join-Path $PSScriptRoot 'island-more.ps1')
 
 $script:state = $null
-$script:workStart = @{}; $script:seenBuilds = @{}; $script:seenNotes = @{}; $script:heldNotes = 0; $script:noteSig = ''; $script:answered = @{}; $script:askSig = ''; $script:seenAsks = @{}; $script:rowSig = ''; $script:mainKey = 'hub'
+$script:workStart = @{}; $script:seenBuilds = @{}; $script:seenNotes = @{}; $script:heldNotes = 0; $script:noteSig = ''; $script:chimed = @{}; $script:answered = @{}; $script:askSig = ''; $script:seenAsks = @{}; $script:rowSig = ''; $script:mainKey = 'hub'
 $client = New-Object Net.WebClient; $client.Encoding = [Text.Encoding]::UTF8
 $script:pending = $null
 
@@ -1049,15 +1502,15 @@ function Update-Island {
   # which pills to show, left to right: agents, hub, music, notifications
   $agents = @(if ($s) { $s.agents | Where-Object { $_ } })
   $noteList = @(if ($s) { $s.notifications | Where-Object { $_ } })
-  # a provider with one session keeps that session's own pill; two or more share one provider pill
-  $groups = @($agents | Group-Object kind)
-  $solo = @($groups | Where-Object { $_.Count -eq 1 } | ForEach-Object { $_.Group[0] })
+  # every provider gets one pill with a card per session and its chat, even with a single session
+  $groups = @($agents | Group-Object { 'Agents' })   # one pill for all agents; each card shows its own logo
+  $solo = @()
   $clusterOf = @{}
-  foreach ($g in $groups | Where-Object { $_.Count -gt 1 }) {
+  foreach ($g in $groups) {
     if (-not $clusterPills.ContainsKey($g.Name)) { $clusterPills[$g.Name] = New-ClusterPill $g.Name }
     foreach ($a in $g.Group) { $clusterOf[[string]$a.id] = $clusterPills[$g.Name] }
   }
-  foreach ($k in @($clusterPills.Keys)) { if (-not ($groups | Where-Object { $_.Name -eq $k -and $_.Count -gt 1 })) { $clusterPills.Remove($k) } }
+  foreach ($k in @($clusterPills.Keys)) { if (-not ($groups | Where-Object { $_.Name -eq $k })) { $clusterPills.Remove($k) } }
   foreach ($a in $solo) { if (-not $agentPills.ContainsKey([string]$a.id)) { $agentPills[[string]$a.id] = New-AgentPill $a.id } }
   foreach ($k in @($agentPills.Keys)) {
     if (-not ($solo | Where-Object { [string]$_.id -eq $k })) {
@@ -1066,12 +1519,12 @@ function Update-Island {
     }
   }
   $extra = Update-Extras $s $now
-  Update-Shelves $extra $now; Update-Shelf $extra $now; Update-Mail $extra $now; Update-GitHub $extra $now
+  Update-Shelves $extra $now; Update-Shelf $extra $now; Update-Mail $extra $now; Update-GitHub $extra $now; Update-Controls $extra $now; Update-Orch $extra $now
   # the summary goes away by itself, or once the mouse has been on it and left
   if ($script:dayOpen) { if ($dayP.hover) { $script:daySeen = $true } elseif ($script:daySeen -or $now -gt $script:dayUntil) { Close-Day } }
   if ($script:dayOpen) { $extra.before += $dayP }; if ($script:findOpen) { $extra.before += $findP }
   # in order of the first session of each provider
-  $agentShown = @(foreach ($g in $groups) { if ($g.Count -gt 1) { $clusterPills[$g.Name] } else { $agentPills[[string]$g.Group[0].id] } })
+  $agentShown = @(foreach ($g in $groups) { $clusterPills[$g.Name] })
   $shown = $agentShown + @($extra.before) + $hub
   if ($s -and $s.media) { $shown += $music }
   $shown += @($extra.after)
@@ -1082,6 +1535,7 @@ function Update-Island {
   $hub.force = $asks.Count -gt 0
   $hub.Border.BorderBrush = if ($asks.Count) { $amber } else { $edge }
   $pulse = $false
+  $hub.Title.MaxWidth = if ($s -and $now -lt $script:noticeUntil) { 640 } else { 300 }   # a message is shown whole, not cut off
   if (-not $s) {
     $hub.Dot.Fill = $grey; $hub.Title.Text = 'DeskHub starting…'; $hub.Right.Text = ''
   } elseif ($now -lt $script:noticeUntil) {
@@ -1104,7 +1558,7 @@ function Update-Island {
     # rebuild cards only when the requests change, so a hover or click isn't interrupted
     $askSig = ($asks | ForEach-Object id) -join ','
     if ($askSig -ne $script:askSig) {
-      $script:askSig = $askSig; $AskList.Children.Clear()
+      if (@($asks | Where-Object { -not $script:chimed.ContainsKey([string]$_.id) }).Count) { [DeskSfx]::Play('chime') }   # only for a new one
       foreach ($p in $asks) { [void]$AskList.Children.Add((New-AskCard $p)) }
     }
     $soon = @($s.calendar.events | Where-Object { $_ -and -not $_.allDay -and ([datetime]$_.start).AddMinutes(30) -gt $now -and [datetime]$_.start -lt $now.AddHours(24) } | Select-Object -First 3)
@@ -1146,7 +1600,7 @@ function Update-Island {
   } else { $script:togglesShown = $false }
 
   foreach ($a in $solo) { Update-AgentPill $agentPills[[string]$a.id] $a $now }
-  foreach ($g in $groups | Where-Object { $_.Count -gt 1 }) { Update-ClusterPill $clusterPills[$g.Name] @($g.Group) $now }
+  foreach ($g in $groups) { Update-ClusterPill $clusterPills[$g.Name] @($g.Group) $now }
   if ($s -and $s.media) { Update-Music $s.media $now } else { Stop-Beat }
 
   # notifications: a new one flashes, otherwise the newest app's icon and the count
@@ -1198,16 +1652,25 @@ function Update-Island {
 }
 # fits the pills, and the window around them, to what is in them
 function Sync-Size {
-  $tallest = 36; $side = 0, 0
+  $tallest = 36; $side = 0, 0; $plan = 0, 0
   foreach ($p in $script:shown) {
     Resize-Pill $p; $w, $h = [double[]]($p.lastSize -split ' x '); if ($h -gt $tallest) { $tallest = $h }
-    $side[[int]$RowR.Children.Contains($p.Border)] += $w + 8
+    $i = [int]$RowR.Children.Contains($p.Border); $side[$i] += $w + 8
+    # the main pill counts at its open width even when closed: opening it then never rescales the row, which would
+    # slide it from under the mouse, close it, grow back, and open it again
+    $plan[$i] += $(if ($p.bubble) { $w } else { $p.Compact.Measure([Windows.Size]::new([double]::PositiveInfinity, 34)); [Math]::Max([Math]::Max(44.0, $p.Compact.DesiredSize.Width + 4), $p.Width + 34) }) + 8
   }
   $room = $tallest + $(if ($tallest -gt 36) { 36 } else { 16 })   # an open pill springs a little past its size
   # more or larger pills than the screen has room for: all of them a little smaller, so none is cut off
-  $need = if ($join.Other) { 2 * [Math]::Max($side[0], $side[1]) } else { $side[0] + $side[1] }
-  $to = [Math]::Min(1, [Math]::Min($win.Width / $scale / ($need * 1.04 + 8), $join.Main.Height / $dpi / $scale / $room))
-  if ([Math]::Abs($to - $fit) -gt 0.001) { $script:fit = $to; $script:shaped = $false; foreach ($r in $RowL, $RowR) { $r.LayoutTransform = New-Object Windows.Media.ScaleTransform($to, $to) } }
+  $need = if ($join.Other) { 2 * [Math]::Max($plan[0], $plan[1]) } else { $plan[0] + $plan[1] }
+  $to = [Math]::Min(1.0, [Math]::Min($win.Width / $scale / ($need * 1.04 + 8), $join.Main.Height / $dpi / $scale / $room))   # 1.0, not 1: with a whole number PowerShell compares as integers and 0.75 rounds up to 1
+  if ([Math]::Abs($to - $fit) -gt 0.001) {
+    foreach ($r in $RowL, $RowR) {   # glides to the new size instead of jumping
+      if ($r.LayoutTransform -isnot [Windows.Media.ScaleTransform] -or $r.LayoutTransform.IsFrozen) { $r.LayoutTransform = New-Object Windows.Media.ScaleTransform($fit, $fit) }
+      foreach ($pr in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $r.LayoutTransform.BeginAnimation($pr, (New-Anim $to 280)) }
+    }
+    $script:fit = $to; $script:shaped = $false; $t = (Get-Date).AddMilliseconds(320); if ($t -gt $script:animUntil) { $script:animUntil = $t }   # the window shape waits for the glide
+  }
   Set-WindowHeight ($room * $scale); $script:reach = $side[0], $side[1], $room; Sync-Shape
 }
 
@@ -1221,6 +1684,11 @@ function Receive-State($json) {
     if (-not $a) { continue }
     $k = [string]$a.id
     $was = if ($script:state) { @($script:state.agents) | Where-Object { $_.id -eq $a.id } }
+    if ($a.approval -and -not ($was -and $was.approval)) {
+      if (-not $quiet) { [Media.SystemSounds]::Exclamation.Play() }
+      Send-Phone "$(Get-Name $a) wants to: $($a.approval)"
+      Set-Promote "a:$k" 12; $script:needYou = @{ id = $k; text = "$(Get-Name $a) needs your OK"; until = $now.AddSeconds(12) }
+    }
     if ($a.status -eq 'working' -and -not $script:workStart.ContainsKey($k)) { $script:workStart[$k] = $now }
     if ($a.status -ne 'working' -and $script:workStart.ContainsKey($k)) {
       # only a real stretch of work earns a sound, not a blip; the agent's own pill turns blue
@@ -1228,6 +1696,7 @@ function Receive-State($json) {
         if (-not $quiet) { [Media.SystemSounds]::Asterisk.Play() }
         Send-Phone "$(Get-Name $a) finished and is waiting for you"
         Set-Promote "a:$k" 8   # its pill takes over for a moment with where it stopped
+        $script:needYou = @{ id = $k; text = "$(Get-Name $a) needs you"; until = $now.AddSeconds(8) }
       }
       $script:workStart.Remove($k)
     }
@@ -1337,7 +1806,7 @@ $showTimer.Add_Tick({
   $edge = $c.Y -le $join.Main.Y + 1 -and [Math]::Abs($dx) -lt $span -and -not ($join.Other -and $dx -lt 0 -and $dx -gt -150 * $dpi)
   $script:edgeTicks = if ($edge) { $script:edgeTicks + 1 } else { 0 }
   if ($script:showBeat++ % 3 -and -not $edge) { return }
-  $near = $RowL.IsMouseOver -or $RowR.IsMouseOver -or $script:replyPill -or $script:findOpen -or $RemBox.IsKeyboardFocused -or ($c.Y -lt $script:barBottom -and [Math]::Abs($dx) -lt $span)
+  $near = $RowL.IsMouseOver -or $RowR.IsMouseOver -or $script:replyPill -or $script:findOpen -or $RemBox.IsKeyboardFocused -or $script:chatFocus -or @($clusterPills.Values | Where-Object { $_.Pinned }).Count -or ($c.Y -lt $script:barBottom -and [Math]::Abs($dx) -lt $span)
   $full = $true; $seen = @()
   # fully transparent, not hidden: hiding a ShowDialog window ends the island
   foreach ($half in @($RowL, -100), @($RowR, 100)) {
@@ -1352,6 +1821,8 @@ $showTimer.Add_Tick({
 $showTimer.Start()
 $win.Add_Closed({ $timer.Stop(); $showTimer.Stop(); Stop-Beat })
 # an error in a click or hover handler is logged instead of closing the island
+# redraw right after any click, not on the next 1-second tick; after the clicked thing's own handler has run
+$win.AddHandler([Windows.UIElement]::MouseLeftButtonUpEvent, [Windows.Input.MouseButtonEventHandler]{ [void]$win.Dispatcher.BeginInvoke([Action]{ if (-not $script:allHidden) { Update-Island } }) }, $true)
 $win.Dispatcher.Add_UnhandledException({ param($x, $e) Add-Content (Join-Path $env:TEMP 'deskhub-island.log') "$(Get-Date -f s) handler: $($e.Exception.Message)"; $e.Handled = $true })
 Update-Island
 [void]$win.ShowDialog()

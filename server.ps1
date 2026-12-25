@@ -220,10 +220,10 @@ function Get-Builds {
 
 # --- git state of each agent's project, refreshed every 30 s ---
 $gitCache = @{}
-function Get-GitInfo([string]$cwd) {
+function Get-GitInfo([string]$cwd, [int]$ttl = 30) {
   if (-not $cwd -or -not (Test-Path $cwd)) { return $null }
   $c = $gitCache[$cwd]
-  if ($c -and ((Get-Date) - $c.at).TotalSeconds -lt 30) { return $c.info }
+  if ($c -and ((Get-Date) - $c.at).TotalSeconds -lt $ttl) { return $c.info }
   $info = $null
   try {
     $out = @(& git -C $cwd status --porcelain=v1 -b 2>$null)
@@ -399,8 +399,8 @@ function Get-Agents {
     }
     [pscustomobject]@{
       id = $id; kind = $m.kind; project = $project; title = $title; cpu = $cpu; hwnd = $m.hwnd
-      activity = $activity; waiting = [bool]$m.waiting; summary = $(if (-not $busy) { $m.summary } else { $null })
-      git = $(if ($cwd) { Get-GitInfo $cwd } else { $null })
+      activity = $activity; waiting = [bool]($m.waiting -or $m.detail.approval); approval = $m.detail.approval; summary = $(if (-not $busy) { $m.summary } else { $null })
+      git = $(if ($cwd) { Get-GitInfo $cwd $(if ($busy -or $m.waiting) { 30 } else { 300 }) } else { $null })   # idle ones rarely change: with many sessions, git would run all the time
       # details for the dashboard
       cwd = $cwd; workSince = $(if ($m.busySince) { $m.busySince.ToString('o') } else { $null })
       task = $(if ($pr) { $pr.text } else { $m.detail.task }); taskAt = $(if ($pr) { $pr.at } else { $m.detail.taskAt }); steps = @($m.detail.steps); model = $m.detail.model; context = [long]$m.detail.context
@@ -477,6 +477,7 @@ function Get-State {
     bluetooth = @(Get-BtBattery)
     builds = Get-Builds
     projects = @(Get-Projects | ForEach-Object { $_.name })
+    projectPaths = @(Get-Projects | ForEach-Object { "$($_.path)" })   # the island opens these in VS Code or Explorer
     projectRepos = @(Get-Projects | ForEach-Object { "$($_.repo)" })
     notifications = @(Get-Notes)
     usage = Get-Usage
@@ -553,6 +554,17 @@ while ($listener.IsListening) {
       $stateAt = [datetime]::MinValue; $out = @{ ok = $ok }
     } elseif ($path -eq '/api/volume') {
       [DeskNative]::SetVolume([int]$q['v']); $stateAt = [datetime]::MinValue; $out = @{ ok = $true }
+    } elseif ($path -eq '/api/convo') {
+      # one session's chat, re-read only when its transcript grew
+      $m = $meta[[int]$q['id']]
+      if ($m -and $m.tr -and (Test-Path $m.tr)) {
+        $len = (Get-Item $m.tr).Length
+        if ($len -ne $m.convoLen) {
+          $fs = [IO.File]::Open($m.tr, 'Open', 'Read', 'ReadWrite')
+          try { [void]$fs.Seek([Math]::Max(0, $len - 768KB), 'Begin'); $tx = (New-Object IO.StreamReader($fs)).ReadToEnd(); $m.convo = if ($m.kind -eq 'Claude Code') { @(Read-Conversation $tx 40) } else { @(Read-OtherConversation $tx $m.kind 40) }; $m.convoLen = $len } finally { $fs.Dispose() }
+        }
+        $out = @{ ok = $true; lines = @($m.convo) }
+      } else { $out = @{ ok = $false; lines = @() } }
     } elseif ($path -eq '/api/focus') {
       $a = @(Get-Agents) | Where-Object { $_.id -eq [int]$q['id'] }
       $out = @{ ok = [bool]($a -and $a.hwnd -and [DeskNative]::Focus($a.hwnd)) }

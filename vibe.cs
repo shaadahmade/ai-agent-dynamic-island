@@ -52,7 +52,6 @@ float cloud(float2 p) { return noise(p) * .55 + noise(p * 2.03 + 7.1) * .3 + noi
 float3 turn(float3 c, float a) { float3 k = 0.57735; float s, o; sincos(a, s, o); return saturate(c * o + cross(k, c) * s + k * dot(k, c) * (1 - o)); }   // hue
 float band(float f) { f = saturate(f) * 4; float b[5] = { low.x, low.y, low.z, low.w, high.x }; int i = min(3, (int)f); return lerp(b[i], b[i + 1], smoothstep(0, 1, f - i)); }
 float4 PS(float4 at : SV_Position) : SV_Target {
-  at.xy /= .75;   // back to screen pixels (Res in Play)
   float2 p = float2(at.x - middle, at.y - size.y * .5) / size.y; float flow = high.z, bass = low.x;
   p *= 1 - .035 * bass;   // the whole picture breathes with the bass
   float3 main = saturate(lerp(dot(colour.rgb, float3(.3, .59, .11)), colour.rgb, 1.9)), warm = turn(main, .75), cool = turn(main, -.85);
@@ -124,7 +123,7 @@ float4 PS(float4 at : SV_Position) : SV_Target {
     IntPtr chain = IntPtr.Zero, dev = IntPtr.Zero, ctx = IntPtr.Zero, back = IntPtr.Zero, view = IntPtr.Zero, vs = IntPtr.Zero, ps = IntPtr.Zero, con = IntPtr.Zero, vc = IntPtr.Zero, pc = IntPtr.Zero; IntPtr[] pages = new IntPtr[2], looks = new IntPtr[2];
     try {
       SetLayeredWindowAttributes(win, 0, 0, 2); if (icons != IntPtr.Zero) SetWindowPos(win, icons, 0, 0, 0, 0, 0x13);
-      const double Res = .75;   // drawn at 3/4 size and stretched: ~45% less graphics work, and the lyrics stay sharp enough to read
+      const double Res = 1;   // full size: stretching a smaller picture made the lyric text blocky; the shader works in these pixels, so keep them equal
       int dw = (int)(c.R * Res), dh = (int)(c.B * Res);
       var d = new SWAPCHAIN(); d.W = dw; d.H = dh; d.Format = 87; d.Samples = 1; d.Usage = 0x20; d.Buffers = 1; d.Window = win; d.Windowed = 1;
       Check(D3D11CreateDeviceAndSwapChain(IntPtr.Zero, 1, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, ref d, out chain, out dev, IntPtr.Zero, out ctx), "graphics card");

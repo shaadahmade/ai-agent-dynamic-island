@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -260,7 +260,7 @@ function progress() {
 setInterval(progress, 1000);
 async function poll() {
   try { render(await (await fetch('/api/state', { cache: 'no-store' })).json()); $('offline').style.display = 'none'; }
-  catch { $('offline').style.display = 'block'; }
+  catch (e) { console.error(e); $('offline').style.display = 'block'; }   // a render bug shows in the console instead of hiding as 'not running'
 }
 function render(s) {
   $('cpu').textContent = s.cpu + '%'; spark('cpu', s.cpu, css('--blue'));
@@ -311,7 +311,7 @@ function agentCard(a, now, maxSteps) {
   const nowText = state === 'working' ? (a.activity || 'Working') : a.summary ? (state === 'waiting' ? 'Done: ' : 'Last: ') + a.summary : state === 'waiting' ? 'Done, waiting for your reply' : 'Ready for a task';
   const path = (a.cwd || a.project || 'terminal').replace(/^[A-Z]:\\Users\\[^\\]+/i, '~');
   const git = a.git && a.git.branch ? ` · <span class="branch">${esc(a.git.branch)}</span>${a.git.changed ? ` ${a.git.changed} changed file${a.git.changed > 1 ? 's' : ''}` : ''}` : '';
-  const steps = (a.steps || []).slice(0, maxSteps);
+  const steps = (a.steps || []).filter(Boolean).slice(0, maxSteps);   // an agent with no steps yet sends [null]
   const win = a.context > 200000 ? 1000000 : 200000, pct = Math.min(100, Math.round(100 * a.context / win));
   return `
     <div class="card ${state}" data-focus="${a.id}" role="button" tabindex="0" aria-label="Show ${esc(a.title || a.kind)}">
