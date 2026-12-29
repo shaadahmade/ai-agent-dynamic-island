@@ -91,7 +91,7 @@ function Open-Find {
       param($r) if ($r.Count) { $script:apps = $r }; if ($script:findOpen) { Update-Find; Sync-Size } }
   }
   Update-Island; $script:showBeat = 0
-  [IslandWin]::SetActivatable($script:hwndIsland, $true); if (-not $win.Activate()) { [void][DeskNative]::Focus([long]$script:hwndIsland) }
+  [IslandWin]::SetActivatable($script:hwndIsland, $true); [void][DeskNative]::Focus([long]$script:hwndIsland); [void]$win.Activate()   # Activate alone reports success even when Windows keeps the keyboard on the app in front
   [void]$FindBox.Focus(); [void][Windows.Input.Keyboard]::Focus($FindBox)
 }
 function Close-Find([bool]$back) {
@@ -105,6 +105,11 @@ function Update-Find {
   $t = $FindBox.Text.Trim(); $list = New-Object Collections.ArrayList
   if ($t) {
     $sum = Get-Sum $t; if ($sum) { [void]$list.Add(@{ glyph = 0xE8EF; text = "= $sum"; right = 'copy'; kind = 'copy'; arg = $sum }) }
+    $gn = "$((Get-GameTemplate (Read-Data 'gaming.json')).name)"
+    if ($t.Length -ge 2 -and ("$gn game gaming play" -match "(^|\s)$([regex]::Escape($t))")) {
+      [void]$list.Add(@{ glyph = 0xE7FC; text = $gn; right = 'shortcut'; kind = 'game' })
+      [void]$list.Add(@{ glyph = 0xE70F; text = "Edit $gn"; right = 'template'; kind = 'gameedit' })
+    }
     foreach ($a in @(Find-Apps $script:apps $t)) { [void]$list.Add(@{ glyph = 0xECAA; text = $a.name; right = 'app'; kind = 'app'; arg = $a.id }) }
     foreach ($f in $script:found) { [void]$list.Add(@{ glyph = 0xE8A5; text = (Split-Path -Leaf $f); right = (Split-Path -Leaf (Split-Path $f)); kind = 'file'; arg = $f }) }
     if ($t.Length -ge 2) {   # your GitHub repositories, and VS Code for the ones on this PC
@@ -132,7 +137,7 @@ function Update-Find {
 function Show-Pick { foreach ($r in $FindRows.Children) { $r.Background = if ($r.Tag -eq $script:pick) { $chip } else { $clear } } }
 function Invoke-Find {
   if ($script:pick -ge $script:hits.Count) { return }
-  $h = $script:hits[$script:pick]; $task = $FindBox.Text.Trim(); Close-Find ($h.kind -in 'copy', 'claude')   # what an app or file opens takes the keyboard itself
+  $h = $script:hits[$script:pick]; $task = $FindBox.Text.Trim(); Close-Find ($h.kind -in 'copy', 'claude', 'game')   # what an app or file opens takes the keyboard itself
   try {
     switch ($h.kind) {
       'copy' { [Windows.Clipboard]::SetText($h.arg) }   # the island then says "Copied" by itself
@@ -140,6 +145,8 @@ function Invoke-Find {
       'file' { Start-Process -FilePath $h.arg }
       'url' { if ($h.arg -match '^https://github\.com/') { Start-Process $h.arg } }
       'code' { Open-Code $h.arg }
+      'game' { Start-Game }
+      'gameedit' { $f = Join-Path $dataDir 'gaming.json'; if (-not (Test-Path $f)) { Save-Data 'gaming.json' (Get-GameTemplate $null) }; try { Start-Process -FilePath $f -ErrorAction Stop } catch { Start-Process notepad.exe $f } }
       'claude' { $c = New-Object Net.WebClient; $c.Encoding = [Text.Encoding]::UTF8; [void]$c.UploadStringTaskAsync("$api/newsession?i=$($h.arg)", 'POST', $task); Show-Notice "Starting Claude $($h.right)" '' $green 3; Update-Island }
     }
   } catch { Show-Notice "Couldn't open $($h.text)" '' $red 3; Update-Island }
@@ -168,6 +175,148 @@ $FindBox.Add_TextChanged({
 })
 [AskKey]::Start(); $script:askSeen = 0
 
+# --- game mode: the template's steps run one after another. They cascade in, the working one spins,
+# each lands with a tick and a flash, and the pill glows green when it's ready
+$gameP = New-Pill 'game' 340 260
+$gameP.Title.Text = 'Game mode'; $gameP.Dot.Fill = $amber
+$gameP.Title.RenderTransformOrigin = '0,0.5'; $gameP.Title.RenderTransform = New-Object Windows.Media.ScaleTransform(1, 1)
+$gameTrack = New-Object Windows.Controls.Border -Property @{ Height = 4; CornerRadius = 2; Background = $chip; Margin = '0,2,0,12'; ClipToBounds = $true }
+$barFill = New-Object Windows.Media.LinearGradientBrush([Windows.Media.Color]::FromRgb(0x30, 0xD1, 0x58), [Windows.Media.Color]::FromRgb(0x40, 0xC8, 0xE0), 0)
+$GameBar = New-Object Windows.Controls.Border -Property @{ Height = 4; CornerRadius = 2; Background = $barFill; HorizontalAlignment = 'Left'; Width = 0; ClipToBounds = $true }
+$shine = New-Object Windows.Media.LinearGradientBrush
+foreach ($st in @(@(0, 0), @(0.5, 0x88), @(1, 0))) { $shine.GradientStops.Add((New-Object Windows.Media.GradientStop([Windows.Media.Color]::FromArgb($st[1], 255, 255, 255), $st[0]))) }
+$GameShine = New-Object Windows.Shapes.Rectangle -Property @{ Width = 70; Height = 4; Fill = $shine; HorizontalAlignment = 'Left'; Opacity = 0 }
+$GameShine.RenderTransform = New-Object Windows.Media.TranslateTransform(-70, 0)
+$barGrid = New-Object Windows.Controls.Grid; [void]$barGrid.Children.Add($GameBar); [void]$barGrid.Children.Add($GameShine); $gameTrack.Child = $barGrid
+$GameRows = New-Object Windows.Controls.StackPanel
+[void]$gameP.Detail.Children.Add($gameTrack); [void]$gameP.Detail.Children.Add($GameRows)
+$script:game = @{ open = $false; steps = @(); i = 0; until = [datetime]::MaxValue; seen = $false; ok = 0 }
+$gameNext = New-Object Windows.Threading.DispatcherTimer -Property @{ Interval = [TimeSpan]::FromMilliseconds(320) }   # a beat between steps, so each one can be seen
+$gameNext.Add_Tick({ $gameNext.Stop(); Step-Game })
+function Close-Game { $script:game.open = $false; $gameP.force = $false; $gameNext.Stop(); Set-GameMotion $false }
+function New-GameAnim([double]$from, [double]$to, [int]$ms, $easing, [int]$delay = 0) {
+  $x = New-Object Windows.Media.Animation.DoubleAnimation($from, $to, [TimeSpan]::FromMilliseconds($ms)); if ($easing) { $x.EasingFunction = $easing }
+  if ($delay) { $x.BeginTime = [TimeSpan]::FromMilliseconds($delay) }; $x
+}
+# the light sweeping the bar and the breathing dot, while it works
+function Set-GameMotion([bool]$on) {
+  if ($on) {
+    $sw = New-GameAnim -70 340 1100 $null; $sw.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $GameShine.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $sw); $GameShine.Opacity = 1
+    $br = New-GameAnim 1 0.3 650 $null; $br.AutoReverse = $true; $br.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+    $gameP.Dot.BeginAnimation([Windows.UIElement]::OpacityProperty, $br)
+  } else {
+    $GameShine.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null); $GameShine.Opacity = 0
+    $gameP.Dot.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $gameP.Dot.Opacity = 1
+  }
+}
+function Add-GameStep($list, $glyph, [string]$text, [string]$fail, $arg, [scriptblock]$job, [bool]$here) {
+  [void]$list.Add(@{ glyph = $glyph; text = $text; fail = $fail; arg = $arg; job = $job; here = $here })
+}
+function Start-Game {
+  if ($script:game.open -and $script:game.i -lt $script:game.steps.Count) { return }   # already setting up
+  $t = Get-GameTemplate (Read-Data 'gaming.json'); $steps = New-Object Collections.ArrayList
+  $mode = @{ main = 1; duplicate = 2; extend = 4; second = 8 }["$($t.screen)".ToLower()]
+  if ($mode) {
+    $label = @{ 1 = 'Main screen only'; 2 = 'Screens duplicated'; 4 = 'Screens extended'; 8 = 'Second screen only' }[$mode]
+    Add-GameStep $steps 0xE7F4 'Switching screens' "Couldn't switch the screens" @{ m = $mode; label = $label } {
+      param($a) if ([DeskNative]::DisplayMode() -eq $a.m) { $a.label } elseif ([DeskNative]::SetDisplayMode($a.m)) { Start-Sleep -Milliseconds 2500; $a.label } }   # the screens settle before the rate can change
+  }
+  $want = if ("$($t.refresh)" -eq 'max') { 0 } else { [int]("0$($t.refresh)" -replace '\D') }   # a number like 180, or "max" for the fastest
+  if ("$($t.refresh)" -eq 'max' -or $want -gt 0) {
+    Add-GameStep $steps 0xE7B3 'Refresh rate' $(if ($want) { "This screen has no $want Hz" } else { "Couldn't change the refresh rate" }) $want { param($a) $hz = [DeskNative]::SetRefresh([int]$a); if ($hz -gt 0) { "$hz Hz" } }
+  }
+  foreach ($io in @(@{ flow = 0; want = "$($t.output)"; glyph = 0xE7F5 }, @{ flow = 1; want = "$($t.input)"; glyph = 0xE720 })) {
+    if (-not $io.want.Trim()) { continue }
+    $id = Find-Device @([DeskNative]::AudioDevices($io.flow)) $io.want
+    $name = $io.want -replace '^(.*?)\s*\((.+)\)$', '$1 · $2'
+    Add-GameStep $steps $io.glyph $name "$($io.want) isn't connected" $id { param($a) if ($a -and [DeskNative]::SetAudioDefault($a)) { 'ok' } } $true   # sound devices change on this thread, as the controls pill does it
+  }
+  $names = @($t.close | ForEach-Object { "$_" -replace '\.exe$' } | Where-Object { $_ })
+  if ($names.Count) {
+    Add-GameStep $steps 0xE74D 'Closing apps' "Couldn't close the apps" $names {
+      param($a) $n = 0; foreach ($p in @(Get-Process -Name $a -ErrorAction SilentlyContinue)) { if ($p.CloseMainWindow()) { $n++ } }   # asks politely, so unsaved work can still be saved
+      if ($n) { "Closed $n app$(if ($n -ne 1) { 's' })" } else { 'Nothing to close' } }
+  }
+  if ($t.freeMemory) {
+    Add-GameStep $steps 0xE964 'Freeing memory' "Couldn't free memory" $null {
+      $free = { [double](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory }; $was = & $free
+      [void][DeskNative]::TrimAll(); Start-Sleep -Milliseconds 400; $mb = [int]((& $free) - $was) / 1024
+      if ($mb -gt 0) { "Freed $([int]$mb) MB" } else { 'Memory tidied' } }
+  }
+  if (-not $steps.Count) { Show-Notice 'Game mode has nothing to do: edit its template' '' $amber 4; Update-Island; return }
+  $GameRows.Children.Clear(); $GameBar.BeginAnimation([Windows.FrameworkElement]::WidthProperty, $null); $GameBar.Width = 0
+  $soft = New-Object Windows.Media.Animation.CubicEase -Property @{ EasingMode = 'EaseOut' }; $k = 0
+  foreach ($s in $steps) {   # all listed up front: they cascade in, dim, and each lights up on its turn
+    $row = New-Object Windows.Controls.Border -Property @{ CornerRadius = 8; Padding = '6,5'; Margin = '-6,0,-6,2'; Background = (New-Object Windows.Media.SolidColorBrush([Windows.Media.Colors]::Transparent)); Opacity = 0 }
+    $row.RenderTransform = New-Object Windows.Media.TranslateTransform(0, 8)
+    $dp = New-Object Windows.Controls.DockPanel
+    $cell = New-Object Windows.Controls.Grid -Property @{ Width = 18; Height = 18; Margin = '0,0,10,0'; VerticalAlignment = 'Center' }
+    $ic = New-Text (G $s.glyph) 14 $muted $false; $ic.FontFamily = $iconFont; $ic.HorizontalAlignment = 'Center'
+    $spin = New-Object Windows.Shapes.Ellipse -Property @{ Width = 16; Height = 16; Stroke = $amber; StrokeThickness = 2; StrokeDashArray = (New-Object Windows.Media.DoubleCollection(, [double[]](15, 9))); StrokeDashCap = 'Round'; Opacity = 0; RenderTransformOrigin = '0.5,0.5' }
+    $spin.RenderTransform = New-Object Windows.Media.RotateTransform(0)
+    $ck = New-Text (G 0xE73E) 14 $green $true; $ck.FontFamily = $iconFont; $ck.HorizontalAlignment = 'Center'; $ck.Opacity = 0
+    $ck.RenderTransformOrigin = '0.5,0.5'; $ck.RenderTransform = New-Object Windows.Media.ScaleTransform(0.2, 0.2)
+    foreach ($e in $ic, $spin, $ck) { [void]$cell.Children.Add($e) }
+    $tx = New-Text $s.text 13 $muted $false
+    [void]$dp.Children.Add($cell); [void]$dp.Children.Add($tx); $row.Child = $dp; [void]$GameRows.Children.Add($row)
+    $row.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 0 0.45 260 $soft (90 + 70 * $k)))
+    $row.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, (New-GameAnim 8 0 420 $script:spring (90 + 70 * $k)))
+    $s.row = $row; $s.ic = $ic; $s.spin = $spin; $s.ck = $ck; $s.tx = $tx; $k++
+  }
+  $gameP.Title.Text = "$($t.name)"; $gameP.Right.Text = 'Setting up'; $gameP.Dot.Fill = $amber; $gameP.Border.BorderBrush = $edge
+  Set-Mini $gameP -glyph (G 0xE7FC) -color $amber
+  $script:game = @{ open = $true; steps = $steps; i = 0; until = [datetime]::MaxValue; seen = $false; ok = 0 }; $gameP.force = $true
+  Update-Island; Sync-Size; Set-GameMotion $true
+  $gameNext.Interval = [TimeSpan]::FromMilliseconds(260 + 70 * $steps.Count); $gameNext.Start()   # first step once the cascade has landed
+}
+function Step-Game {
+  $g = $script:game; if (-not $g.open) { return }
+  $gameNext.Interval = [TimeSpan]::FromMilliseconds(320)
+  if ($g.i -ge $g.steps.Count) { Complete-Game; return }
+  $s = $g.steps[$g.i]
+  $s.row.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 0.45 1 180 $null))
+  $s.ic.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 1 0 150 $null))
+  $s.spin.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 0 1 150 $null))
+  $turn = New-GameAnim 0 360 850 $null; $turn.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+  $s.spin.RenderTransform.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $turn)
+  $s.tx.Foreground = $white
+  if ($s.here) { $r = try { & $s.job $s.arg } catch { $null }; Complete-GameStep "$r" }
+  else { Start-Back $s.job $s.arg { param($r) Complete-GameStep "$r" } }
+}
+function Complete-GameStep([string]$r) {
+  $g = $script:game; if (-not $g.open -or $g.i -ge $g.steps.Count) { return }
+  $s = $g.steps[$g.i]; $good = [bool]$r
+  if ($good) { if ($r -ne 'ok') { $s.tx.Text = $r }; $g.ok++; [DeskSfx]::Play('tick') }
+  else { $s.tx.Text = $s.fail; $s.ck.Text = G 0xE711; $s.ck.Foreground = $red }
+  # the ring gives way to the tick, which springs in, and the row flashes
+  $s.spin.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 1 0 120 $null))
+  $s.spin.RenderTransform.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $null)
+  $pop = New-Object Windows.Media.Animation.BackEase -Property @{ Amplitude = 0.7; EasingMode = 'EaseOut' }
+  foreach ($pp in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $s.ck.RenderTransform.BeginAnimation($pp, (New-GameAnim 0.2 1 420 $pop)) }
+  $s.ck.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 0 1 140 $null))
+  $s.tx.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 0.3 1 260 $null))
+  $flash = if ($good) { [Windows.Media.Color]::FromArgb(0x40, 0x30, 0xD1, 0x58) } else { [Windows.Media.Color]::FromArgb(0x40, 0xFF, 0x45, 0x3A) }
+  $s.row.Background.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, (New-Object Windows.Media.Animation.ColorAnimation($flash, [Windows.Media.Color]::FromArgb(0, $flash.R, $flash.G, $flash.B), [Windows.Duration][TimeSpan]::FromMilliseconds(750))))
+  if (-not $good) { $s.row.BeginAnimation([Windows.UIElement]::OpacityProperty, (New-GameAnim 1 0.7 400 $null)) }
+  $g.i++; $w = [Math]::Max(1, $gameTrack.ActualWidth)
+  $GameBar.BeginAnimation([Windows.FrameworkElement]::WidthProperty, (New-Anim ($w * $g.i / $g.steps.Count) 520 $script:spring))
+  if ($script:ctl) { $script:ctl.next = [datetime]::MinValue }   # the controls pill shows the new screens and speakers at once
+  $gameNext.Start()
+}
+function Complete-Game {
+  $g = $script:game; $all = $g.ok -eq $g.steps.Count; Set-GameMotion $false
+  [DeskSfx]::Play($(if ($all) { 'chime' } else { 'close' }))
+  $c = if ($all) { $green } else { $amber }; $gameP.Dot.Fill = $c; Set-Mini $gameP -glyph (G 0xE7FC) -color $c
+  $gameP.Title.Text = $(if ($all) { 'Ready to play' } else { 'Partly ready' }); $gameP.Right.Text = "$($g.ok) of $($g.steps.Count)"
+  $pop = New-Object Windows.Media.Animation.BackEase -Property @{ Amplitude = 0.5; EasingMode = 'EaseOut' }
+  foreach ($pp in [Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty) { $gameP.Title.RenderTransform.BeginAnimation($pp, (New-GameAnim 0.7 1 480 $pop)) }
+  # the outline glows the result colour and fades back
+  $glow = New-Object Windows.Media.SolidColorBrush($c.Color); $gameP.Border.BorderBrush = $glow
+  $glow.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, (New-Object Windows.Media.Animation.ColorAnimation($c.Color, $edge.GradientStops[0].Color, [Windows.Duration][TimeSpan]::FromMilliseconds(1400))))
+  $g.until = (Get-Date).AddSeconds(4); Update-Island
+  Start-Back { Start-Sleep -Milliseconds 1500 } $null { $gameP.Border.BorderBrush = $edge }
+}
 # --- morning summary: once a day when you first sit down; "Today" in the hub opens it any time
 $dayP = New-Pill 'day' 400 260
 $dayP.Dot.Fill = $amber
@@ -562,7 +711,7 @@ function Start-Orchestrator([string]$provider, $o) {
     "$LASTEXITCODE|$($o -join ' ')"
   } @{ dir = $dir; hello = $hello; provider = $provider; model = $orchModels[$provider]; title = "Orchestrator ($(Get-OrchName $o))"; o = $o } {
     param($out, $x); $r = "$($out[-1])"
-    $id = [regex]::Match($r, 'Thread (\S+)').Groups[1].Value
+    $id = [regex]::Match($r, 'Thread (\S+)').Groups[1].Value; if (-not $id) { $id = [regex]::Match($r, '\bmcp:[\w-]+').Value }   # newer T3 prints only the id
     if ($r -match '^0\|' -and $id) { $x.o.provider = $x.provider; $x.o.thread = $id; Save-Orch; $script:orchUi.next = [datetime]::MinValue; $script:orchUi.tsig = ''; Update-Island; return }
     $why = if ($r -match 'disabled') { "Turn on $(@{ antigravity = 'Antigravity (Gemini)'; codex = 'Codex'; claudeAgent = 'Claude' }[$x.provider]) in T3: Settings > Providers" } elseif ($r -match 'codex') { 'Set up Codex in T3: Settings > Providers' } else { "T3 couldn't start it. Is T3 Code open?" }
     Show-OrchNotice $why $red

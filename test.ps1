@@ -174,6 +174,9 @@ Check 'detail context' $sd.context 2003
 Import-Native 'dock'
 # ask box
 Check 'sum'            ((Get-Sum '12*3.5') -eq '42' -and (Get-Sum '7/2') -eq '3.5' -and (Get-Sum '(2+3)*4=') -eq '20' -and (Get-Sum '15% of 200') -eq '30' -and (Get-Sum '3 x 4') -eq '12')
+Check 'game template'  ((Get-GameTemplate $null).output -eq 'Speakers (USB Audio Device)' -and (Get-GameTemplate ([pscustomobject]@{ screen = 'extend' })).screen -eq 'extend' -and (Get-GameTemplate ([pscustomobject]@{ screen = 'extend' })).refresh -eq 180)
+$devs = 'a|0|Speakers (Realtek(R) Audio)', 'b|1|Headphones (USB Audio Device)', 'c|0|Speakers (USB Audio Device)'
+Check 'find device'    ((Find-Device $devs 'Speakers (USB Audio Device)') -eq 'c' -and (Find-Device $devs 'usb') -eq 'b' -and $null -eq (Find-Device $devs 'HDMI') -and $null -eq (Find-Device $devs ' '))
 Check 'big sum'        (((Get-Sum '99999*99999') -replace '\D') -eq '9999800001' -and ((Get-Sum '1,500+1') -replace '\D') -eq '1501')
 Check 'not a sum'      ($null -eq (Get-Sum '2026') -and $null -eq (Get-Sum 'chrome') -and $null -eq (Get-Sum '1/0') -and $null -eq (Get-Sum '-5') -and $null -eq (Get-Sum "len('a')+1"))
 $apps = 'Notepad', 'Google Chrome', 'Chrome Remote Desktop', 'PyCharm' | ForEach-Object { @{ name = $_ } }

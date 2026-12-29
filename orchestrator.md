@@ -37,7 +37,12 @@ t3 thread show <thread id> --messages 5
 t3 thread send <thread id> "<follow-up>"
 ```
 
-- Use Claude for every worker (`--provider claudeAgent`). Gemini and Codex aren't set up for workers yet.
+- Pick the agent per worker with `--provider` and `--model`:
+  - Claude: `--provider claudeAgent --model claude-opus-5-5`
+  - Codex: `--provider codex --model gpt-6-luna`
+  - Antigravity (Gemini): `--provider antigravity --model gemini-4-hydrogen`
+  
+  Use Claude unless the user asks for a mix. If T3 answers that a model "is not advertised", start it again with one of the models it lists.
 - Two workers changing the same git repository at once: give each its own copy with `--worktree <current branch> --branch orch/<short-name>`.
 - Don't use `--wait` for long tasks: start the thread, then check it with `thread show`.
 

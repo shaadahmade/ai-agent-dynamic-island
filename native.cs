@@ -17,8 +17,9 @@ public static class DeskNative {
     IntPtr h = new IntPtr(hwnd);
     if (!IsWindow(h)) return false;
     if (IsIconic(h)) ShowWindow(h, 9);
-    // a background process may only take the foreground right after a key event
-    keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+    // a background process may only take the foreground right after a key event. 0xE8 is an unassigned key: Alt here
+    // would open the menu bar of the app in front (Alt+Space is still held) and that app would keep the keyboard
+    keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero);
     return SetForegroundWindow(h);
   }
 
@@ -194,6 +195,34 @@ public static class DeskNative {
     uint np, nm; if (GetDisplayConfigBufferSizes(4, out np, out nm) != 0) return 0;   // 4: the saved layout, which carries the mode
     IntPtr p = Marshal.AllocHGlobal((int)np * 72 + 72), m = Marshal.AllocHGlobal((int)nm * 64 + 64);
     try { int t; return QueryDisplayConfig(4, ref np, p, ref nm, m, out t) == 0 ? t : 0; } finally { Marshal.FreeHGlobal(p); Marshal.FreeHGlobal(m); }
+  }
+  // the main screen at its current size, moved to the rate asked for (0: the fastest it offers); the rate in use after, or -1 when it has no such rate
+  [DllImport("user32.dll", EntryPoint = "EnumDisplaySettingsW", CharSet = CharSet.Unicode)] static extern bool EnumModes(string device, int mode, byte[] d);
+  [DllImport("user32.dll", EntryPoint = "ChangeDisplaySettingsExW", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string device, byte[] d, IntPtr h, uint flags, IntPtr p);
+  public static int SetRefresh(int want) {
+    var cur = new byte[220]; cur[68] = 220;   // a DEVMODE: which fields to apply at 72, width at 172, height at 176, rate at 184
+    if (!EnumModes(null, -1, cur)) return -1;
+    int w = BitConverter.ToInt32(cur, 172), h = BitConverter.ToInt32(cur, 176), hz = BitConverter.ToInt32(cur, 184), best = hz;
+    for (int i = 0; ; i++) {
+      var d = new byte[220]; d[68] = 220; if (!EnumModes(null, i, d)) break;
+      int r = BitConverter.ToInt32(d, 184);
+      if (BitConverter.ToInt32(d, 172) == w && BitConverter.ToInt32(d, 176) == h && (want > 0 ? r == want : r > best)) best = r;
+    }
+    if (want > 0 && best != want) return -1;
+    if (best == hz) return hz;
+    BitConverter.GetBytes(best).CopyTo(cur, 184); BitConverter.GetBytes(0x400000).CopyTo(cur, 72);   // only the rate changes
+    return ChangeDisplaySettingsEx(null, cur, IntPtr.Zero, 1, IntPtr.Zero) == 0 ? best : -1;   // 1: kept after a restart
+  }
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  // asks every program it may touch to hand back memory it isn't using right now; how many did
+  public static int TrimAll() {
+    int n = 0;
+    foreach (var p in System.Diagnostics.Process.GetProcesses()) using (p) {
+      var h = OpenProcess(0x0500, false, p.Id); if (h == IntPtr.Zero) continue;   // query and set quota
+      try { if (EmptyWorkingSet(h)) n++; } finally { CloseHandle(h); }
+    }
+    return n;
   }
   public static bool SetDisplayMode(int mode) { return (mode == 1 || mode == 2 || mode == 4 || mode == 8) && SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, 0x80 | (uint)mode) == 0; }   // 0x80: apply
 

@@ -515,6 +515,17 @@ function Get-Sum([string]$text) {
   $t = $t -replace '(?<![\d.])(\d+)(?![\d.])', '$1.0'   # whole numbers would overflow at 2 billion
   try { $v = [double]$script:sumTable.Compute($t, ''); if (-not ([double]::IsInfinity($v) -or [double]::IsNaN($v))) { $v.ToString('#,0.######') } } catch { }
 }
+# --- game mode: one editable template, run from the ask box ---
+$gameDefault = [ordered]@{ name = 'Game mode'; screen = 'main'; output = 'Speakers (USB Audio Device)'; input = ''; refresh = 180; close = @(); freeMemory = $true }
+# the saved template over the defaults, so a file missing a setting still works
+function Get-GameTemplate($saved) { $t = [ordered]@{}; foreach ($k in $gameDefault.Keys) { $t[$k] = if ($saved -and $null -ne $saved.$k) { $saved.$k } else { $gameDefault[$k] } }; $t }
+# the id of the sound device with exactly that name, else the first whose name contains it; devices come as "id|on|name"
+function Find-Device($devices, [string]$want) {
+  $w = "$want".Trim(); if (-not $w) { return }
+  $all = @($devices | Where-Object { $_ } | ForEach-Object { $id, $on, $n = "$_".Split('|', 3); @{ id = $id; name = "$n" } })
+  $hit = @($all | Where-Object { $_.name -eq $w }) + @($all | Where-Object { $_.name.IndexOf($w, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+  if ($hit.Count) { $hit[0].id }
+}
 # app names that fit what was typed: starts with it, then a word that starts with it, then contains it
 function Find-Apps($apps, [string]$text, [int]$max = 4) {
   $t = [regex]::Escape($text.Trim()); if (-not $t) { return }

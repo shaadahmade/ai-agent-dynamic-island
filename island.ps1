@@ -84,6 +84,8 @@ $win.Add_SourceInitialized({ $script:hwndIsland = (New-Object Windows.Interop.Wi
 # the see-through parts of this kind of window would swallow clicks, so it is cut to the pills on show (nothing while hidden);
 # it grows at once and shrinks when nothing is moving
 $script:reach = 0, 0, 36; $script:shape = 0, 0, 0; $script:fit = 1
+# a row that grows after the shape was cut (an opening pill still springing) is cut again, or its outer pill is clipped
+foreach ($r in $RowL, $RowR) { $r.Add_SizeChanged({ if (($RowL.Tag -and $RowL.ActualWidth -gt $script:shape[0] + 0.5) -or ($RowR.Tag -and $RowR.ActualWidth -gt $script:shape[1] + 0.5)) { $script:shaped = $false; Sync-Shape } }) }
 function Sync-Shape {
   if (-not $script:hwndIsland) { return }
   $want = 0, 0, 0
@@ -94,8 +96,15 @@ function Sync-Shape {
   if ((Get-Date) -lt $script:animUntil) { $want = foreach ($i in 0..2) { [Math]::Max($want[$i], $shape[$i]) } }
   if ("$want" -eq "$shape" -and $script:shaped) { return }
   $script:shape = $want; $script:shaped = $true; $k = $scale * $dpi; $mid = $win.Width * $dpi / 2
-  $both = ($want[0] + $want[1]) / 2; $half = if ($join.Other) { $want[0], $want[1] } else { $both, $both }   # on one screen the pills stand together in the middle
-  $l, $r = foreach ($i in 0, 1) { if ($half[$i]) { ($half[$i] * 1.04 + 4) * $k * $fit } else { 0 } }   # 4%: room for the spring
+  if ($join.Other) { $l, $r = foreach ($i in 0, 1) { if ($want[$i]) { ($want[$i] * 1.04 + 4) * $k * $fit } else { 0 } } }   # 4%: room for the spring
+  else {
+    # on one screen the rows stand together in the middle, and a hidden row (over a maximised window only the one
+    # with news shows) still takes its place: cut around where the shown rows really are, not around the middle
+    $all = ([Math]::Max($reach[0], $RowL.ActualWidth) + [Math]::Max($reach[1], $RowR.ActualWidth)) / 2 * 1.04 + 4
+    $meet = ($RowL.ActualWidth - $RowR.ActualWidth) / 2   # where the rows meet, right of the middle
+    $l = $(if ($want[0]) { $all } else { 8 - $meet }) * $k * $fit; $r = $(if ($want[1]) { $all } else { $meet + 8 }) * $k * $fit
+    if (-not ($want[0] -or $want[1])) { $l = $r = 0 }
+  }
   [IslandWin]::Shape($script:hwndIsland, [int]($mid - $l), 0, [int]($mid + $r), [int]($want[2] * $k))
 }
 
@@ -1523,6 +1532,9 @@ function Update-Island {
   # the summary goes away by itself, or once the mouse has been on it and left
   if ($script:dayOpen) { if ($dayP.hover) { $script:daySeen = $true } elseif ($script:daySeen -or $now -gt $script:dayUntil) { Close-Day } }
   if ($script:dayOpen) { $extra.before += $dayP }; if ($script:findOpen) { $extra.before += $findP }
+  # game mode stays while it works, then goes 4 s after it's done, or once the mouse has been on it and left
+  $gm = $script:game; if ($gm.open -and $gm.i -ge $gm.steps.Count) { if ($gameP.hover) { $gm.seen = $true } elseif ($gm.seen -or $now -gt $gm.until) { Close-Game } }
+  if ($gm.open) { $extra.before += $gameP }
   # in order of the first session of each provider
   $agentShown = @(foreach ($g in $groups) { $clusterPills[$g.Name] })
   $shown = $agentShown + @($extra.before) + $hub
@@ -1558,8 +1570,9 @@ function Update-Island {
     # rebuild cards only when the requests change, so a hover or click isn't interrupted
     $askSig = ($asks | ForEach-Object id) -join ','
     if ($askSig -ne $script:askSig) {
+      $script:askSig = $askSig; $AskList.Children.Clear()
       if (@($asks | Where-Object { -not $script:chimed.ContainsKey([string]$_.id) }).Count) { [DeskSfx]::Play('chime') }   # only for a new one
-      foreach ($p in $asks) { [void]$AskList.Children.Add((New-AskCard $p)) }
+      foreach ($p in $asks) { [void]$AskList.Children.Add((New-AskCard $p)); $script:chimed[[string]$p.id] = $true }
     }
     $soon = @($s.calendar.events | Where-Object { $_ -and -not $_.allDay -and ([datetime]$_.start).AddMinutes(30) -gt $now -and [datetime]$_.start -lt $now.AddHours(24) } | Select-Object -First 3)
     $meetSig = (($soon | ForEach-Object { "$($_.start)$($_.title)" }) -join '|') + '@' + $now.ToString('HH:mm')
@@ -1629,6 +1642,7 @@ function Update-Island {
   if ($pk -like 'a:*' -and $clusterOf.ContainsKey($pk.Substring(2))) { $pk = $clusterOf[$pk.Substring(2)].Key }
   $promoted = if ($now -lt $script:promoteUntil) { $shown | Where-Object { $_.Key -eq $pk } | Select-Object -First 1 }
   $main = if ($script:findOpen) { $findP }
+          elseif ($script:game.open) { $gameP }
           elseif ($promoted -and $pk -eq 'shelf') { $promoted }   # files are being dropped on it
           elseif ($asks.Count -or -not $s -or $now -lt $script:noticeUntil) { $hub }
           elseif ($promoted) { $promoted }
@@ -1637,7 +1651,7 @@ function Update-Island {
           elseif ($script:dayOpen) { $dayP }
           else { $shown | Where-Object { $_.Key -eq $script:mainKey } | Select-Object -First 1 }
   # news: worth showing over a maximised window
-  $script:news = if (($s -and $asks.Count) -or $now -lt $script:noticeUntil -or $promoted -or $flashing -or $extra.meetSoon -or $script:findOpen -or $script:dayOpen) { $main }
+  $script:news = if (($s -and $asks.Count) -or $now -lt $script:noticeUntil -or $promoted -or $flashing -or $extra.meetSoon -or $script:findOpen -or $script:dayOpen -or $script:game.open) { $main }
   if (-not $main) { $main = $hub }
   # the order never changes on a switch: the main pill grows in place and the old one shrinks to a bubble
   foreach ($p in $shown) { $p.bubble = $p -ne $main }

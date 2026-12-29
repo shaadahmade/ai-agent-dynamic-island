@@ -501,7 +501,10 @@ function New-Perm($req) {
   $max = if ($body.plan) { 6000 } else { 300 }   # a plan is read in full
   $detail = "$($body.detail)"; if ($detail.Length -gt $max) { $detail = $detail.Substring(0, $max) + '…' }
   $qs = $null; if ($body.tool -eq 'AskUserQuestion') { $qs = @($body.questions | Select-Object -First 4 | ForEach-Object { @{ question = "$($_.question)"; header = "$($_.header)"; multi = [bool]$_.multi; options = @($_.options | Select-Object -First 6 | ForEach-Object { "$_" }) } }) }
-  $p = @{ id = $script:nextPerm; tool = "$($body.tool)"; detail = $detail; title = $title; project = $project; at = Get-Date; decision = $null; questions = $qs; answers = $null; plan = [bool]$body.plan }
+  # Claude Code can fire the hook again for a prompt still on screen: reuse that card, so every waiting hook gets the one answer
+  $same = $perms | Where-Object { -not $_.decision -and $_.session -eq "$($body.session)" -and $_.tool -eq "$($body.tool)" -and $_.detail -eq $detail } | Select-Object -First 1
+  if ($same) { $same.at = Get-Date; return @{ id = $same.id } }
+  $p = @{ id = $script:nextPerm; session = "$($body.session)"; tool = "$($body.tool)"; detail = $detail; title = $title; project = $project; at = Get-Date; decision = $null; questions = $qs; answers = $null; plan = [bool]$body.plan }
   $script:nextPerm++
   [void]$perms.Add($p)
   $script:stateAt = [datetime]::MinValue   # show it on the next poll
